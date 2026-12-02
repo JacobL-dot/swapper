@@ -1,13 +1,13 @@
 {
   "name": "swapper",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Vzdálená plocha a přenos souborů mezi počítači",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
-    "dist:win": "electron-builder --win zip --x64 && makensis -DVERSION=1.5.0 build/installer.nsi",
-    "dist:mac": "electron-builder --mac",
+    "dist:win": "electron-builder --win zip --x64 && makensis -DVERSION=1.6.0 build/installer.nsi",
+    "dist:mac": "sh build/mac-release.sh",
     "dist:linux": "electron-builder --linux"
   },
   "keywords": [],

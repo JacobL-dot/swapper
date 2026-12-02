@@ -71,6 +71,35 @@ test('tuneSdp adds start bitrate to video codecs only', () => {
   assert.strictEqual(L.tuneSdp(L.tuneSdp(sdp)), L.tuneSdp(sdp));
 });
 
+test('updateAsset per system', () => {
+  assert.strictEqual(L.updateAsset('o/r', 'win32', 'x64', '1.5.0'), 'https://github.com/o/r/raw/main/download/Swapper-Setup-1.5.0.exe');
+  assert.strictEqual(L.updateAsset('o/r', 'darwin', 'arm64', '1.5.0'), 'https://github.com/o/r/releases/download/v1.5.0/Swapper-1.5.0-mac-arm64.zip');
+  assert.strictEqual(L.updateAsset('o/r', 'darwin', 'x64', '1.5.0'), null);
+  assert.strictEqual(L.updateAsset('o/r', 'linux', 'x64', '1.5.0'), null);
+});
+
+test('MAC_SWAP_SCRIPT swaps the bundle, or keeps the old one when the copy fails', { skip: process.platform !== 'darwin' }, () => {
+  const fs = require('fs'), os = require('os'), path = require('path'), { spawnSync } = require('child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'swap-test-'));
+  const failed = path.join(root, 'update-failed');
+  const swap = (fresh) => spawnSync('/bin/sh', ['-c', L.MAC_SWAP_SCRIPT.replace('open "$2"', 'echo opened'), 'x', '999999', path.join(root, 'A.app'), fresh, failed], { encoding: 'utf8' });
+  fs.mkdirSync(path.join(root, 'A.app')); fs.writeFileSync(path.join(root, 'A.app', 'v'), 'old');
+  // a missing new bundle = failed copy: the old app stays, is reopened, and the failure is recorded
+  let r = swap(path.join(root, 'nothing', 'Swapper.app'));
+  assert.strictEqual(r.stdout.trim(), 'opened');
+  assert.strictEqual(fs.readFileSync(path.join(root, 'A.app', 'v'), 'utf8'), 'old');
+  assert.strictEqual(fs.readFileSync(failed, 'utf8').trim(), 'copy');
+  fs.rmSync(failed);
+  // success: new content in place, no leftover .old, the temp folder (swapper-update-*) is gone
+  const tmp = path.join(root, 'swapper-update-1'), fresh = path.join(tmp, 'Swapper.app');
+  fs.mkdirSync(fresh, { recursive: true }); fs.writeFileSync(path.join(fresh, 'v'), 'new');
+  r = swap(fresh);
+  assert.strictEqual(r.stdout.trim(), 'opened');
+  assert.strictEqual(fs.readFileSync(path.join(root, 'A.app', 'v'), 'utf8'), 'new');
+  assert.ok(!fs.existsSync(path.join(root, 'A.app.old')) && !fs.existsSync(tmp) && !fs.existsSync(failed));
+  fs.rmSync(root, { recursive: true });
+});
+
 test('newerVersion', () => {
   assert.ok(L.newerVersion('1.10.0', '1.9.9'));
   assert.ok(L.newerVersion('2.0.0', '1.99.99'));

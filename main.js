@@ -140,41 +140,85 @@ function setWidget(on) {
 }
 ipcMain.handle('widget:set', (_e, on) => setWidget(on));
 
-// ---------- updates from the public GitHub repo (installer lives in download/ on main)
+// ---------- updates from the public GitHub repo (see L.updateAsset for where the packages live)
 const REPO = 'JacobL-dot/swapper';
+// Test hook for the whole update loop: a local server with package.json and the packages.
+const UPDATE_BASE = process.env.SWAPPER_UPDATE_BASE;
+const assetUrl = (v) => {
+  const url = L.updateAsset(REPO, process.platform, process.arch, v);
+  return url && UPDATE_BASE ? `${UPDATE_BASE}/${path.basename(url)}` : url;
+};
 let update = null; // { version } when a newer one exists
 async function checkUpdate() {
-  const r = await net.fetch(`https://raw.githubusercontent.com/${REPO}/main/package.json?t=${Date.now()}`, { cache: 'no-store' });
+  const r = await net.fetch(UPDATE_BASE ? `${UPDATE_BASE}/package.json` : `https://raw.githubusercontent.com/${REPO}/main/package.json?t=${Date.now()}`, { cache: 'no-store' });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const { version } = await r.json();
   update = /^\d+\.\d+\.\d+$/.test(version) && L.newerVersion(version, app.getVersion()) ? { version } : null;
+  // A version is often pushed before every system's package is up (the Mac zip is built on a Mac): wait for ours.
+  const url = update && assetUrl(update.version);
+  if (url && !(await net.fetch(url, { method: 'HEAD', cache: 'no-store' })).ok) update = null;
   if (tray) createTrayMenu();
   send('update:state', { current: app.getVersion(), update });
   return { current: app.getVersion(), update };
 }
+let installing = false; // the button and the tray item must not start two installs
 async function installUpdate() {
-  if (!update) return;
-  if (process.platform !== 'win32') return shell.openExternal(`https://github.com/${REPO}`); // Mac/Linux: build or download by hand
-  const file = path.join(os.tmpdir(), `Swapper-Setup-${update.version}.exe`);
-  const r = await net.fetch(`https://github.com/${REPO}/raw/main/download/Swapper-Setup-${update.version}.exe`);
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  const total = Number(r.headers.get('content-length')) || 0;
-  const out = fs.createWriteStream(file);
-  let got = 0;
-  const reader = r.body.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    got += value.length;
-    if (!out.write(value)) await new Promise((res) => out.once('drain', res));
-    send('update:progress', total ? got / total : 0);
+  if (!update || installing) return;
+  const { version } = update; // a background check may change `update` while we download
+  const url = assetUrl(version);
+  if (!url) return shell.openExternal(`https://github.com/${REPO}`); // Linux, Intel Mac: download or build by hand
+  if (process.platform === 'darwin') {
+    // Ad-hoc signed: macOS drops the Screen Recording / Accessibility grants of the old build.
+    const { response } = await dialog.showMessageBox(win, { type: 'warning', message: t('updateTo', { v: version }), detail: t('macUpdateWarn'), buttons: [t('updateTo', { v: version }), t('cancel')], defaultId: 0, cancelId: 1 });
+    if (response !== 0) return;
   }
-  await new Promise((res, rej) => out.end((e) => (e ? rej(e) : res())));
-  if (got < 1e6) throw new Error('download incomplete');
-  // /S = silent; the installer closes this app, replaces files and starts the new version.
-  require('child_process').spawn(file, ['/S'], { detached: true, stdio: 'ignore' }).unref();
+  installing = true;
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'swapper-update-'));
+  try {
+    const file = path.join(dir, path.basename(url));
+    const r = await net.fetch(url);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const total = Number(r.headers.get('content-length')) || 0;
+    const out = fs.createWriteStream(file);
+    let got = 0;
+    const reader = r.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      got += value.length;
+      if (!out.write(value)) await new Promise((res) => out.once('drain', res));
+      send('update:progress', total ? got / total : 0);
+    }
+    await new Promise((res, rej) => out.end((e) => (e ? rej(e) : res())));
+    if (got < 1e6 || (total && got !== total)) throw new Error('download incomplete');
+    // /S = silent; the installer closes this app, replaces files and starts the new version.
+    if (process.platform === 'win32') require('child_process').spawn(file, ['/S'], { detached: true, stdio: 'ignore' }).unref();
+    else await stageMacUpdate(file, dir, version);
+  } catch (err) {
+    installing = false;
+    // original-fs: Electron's fs treats the unpacked app's app.asar as a folder and cannot delete it
+    require('original-fs').promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
   quitting = true;
   setTimeout(() => app.quit(), 300);
+}
+// The swap runs after we quit, so its failure is reported on the next start.
+const updateFailedFile = () => path.join(app.getPath('userData'), 'update-failed');
+// Unpacks and checks the new Mac app, then leaves a shell to swap the bundle after we quit.
+async function stageMacUpdate(zip, dir, version) {
+  if (!app.isPackaged) throw new Error('not a packaged app'); // `npm start` would swap node_modules' Electron.app
+  const run = require('util').promisify(require('child_process').execFile);
+  const bundle = path.resolve(app.getPath('exe'), '..', '..', '..');
+  if (!bundle.endsWith('.app')) throw new Error('not running from an app bundle');
+  await fsp.access(path.dirname(bundle), fs.constants.W_OK); // fails when run from the DMG or without admin rights
+  await run('ditto', ['-x', '-k', zip, dir]);
+  const fresh = path.join(dir, 'Swapper.app');
+  await run('codesign', ['--verify', '--deep', '--strict', fresh]); // catches a cut or corrupted download (ad-hoc: not who signed it)
+  const info = (key) => run('plutil', ['-extract', key, 'raw', path.join(fresh, 'Contents', 'Info.plist')]).then((r) => r.stdout.trim());
+  if ((await info('CFBundleIdentifier')) !== 'cz.swapper.app' || (await info('CFBundleShortVersionString')) !== version) throw new Error('unexpected package');
+  await run('xattr', ['-dr', 'com.apple.quarantine', fresh]).catch(() => { /* not quarantined */ });
+  require('child_process').spawn('/bin/sh', ['-c', L.MAC_SWAP_SCRIPT, 'swapper-update', String(process.pid), bundle, fresh, updateFailedFile()], { detached: true, stdio: 'ignore' }).unref();
 }
 ipcMain.handle('update:check', () => checkUpdate());
 ipcMain.handle('update:install', () => installUpdate());
@@ -203,6 +247,10 @@ app.whenReady().then(() => {
   });
   createWindow();
   createTray();
+  if (fs.existsSync(updateFailedFile())) {
+    fs.rmSync(updateFailedFile(), { force: true });
+    new Notification({ title: 'Swapper', body: t('updateFailed') }).show();
+  }
   const autoCheck = () => checkUpdate().catch(() => { /* offline: try later */ });
   setTimeout(autoCheck, 8000);
   setInterval(autoCheck, 6 * 3600 * 1000);

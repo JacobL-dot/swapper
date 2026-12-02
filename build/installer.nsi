@@ -5,7 +5,7 @@ Unicode true
 
 !define APP "Swapper"
 !ifndef VERSION
-  !define VERSION "1.5.0"
+  !define VERSION "1.6.0"
 !endif
 !ifndef SRC
   !define SRC "..\dist\win-unpacked"

@@ -13,7 +13,7 @@ Vzdálená plocha a přenos souborů mezi počítači. Windows, macOS a Linux.
 - **Nižší odezva (1.1):** 60 snímků/s, hardwarový H.264 kodek (jinak VP8), pohyb myši jde zvlášť bez zdržování, minimální vyrovnávací paměť.
 - **V této síti (1.5):** Swapper sám najde počítače v místní síti, které mají zapnuté sdílení (UDP port 47809). Hvězdičkou si je dáš do oblíbených, tužkou přejmenuješ.
 - **Když obraz nepřijde (1.5):** místo nekonečného čekání ukáže důvod (firewall/VPN, chybějící oprávnění k nahrávání obrazovky).
-- **Aktualizace (1.4):** vpravo nahoře je číslo verze. Swapper sám kontroluje novou verzi (při spuštění a každých 6 hodin); když existuje, tlačítko zmodrá a jedním kliknutím se stáhne a nainstaluje (Windows). Na Macu a Linuxu otevře stránku projektu.
+- **Aktualizace (1.4):** vpravo nahoře je číslo verze. Swapper sám kontroluje novou verzi (při spuštění a každých 6 hodin); když existuje, tlačítko zmodrá a jedním kliknutím se stáhne a nainstaluje. Na Macu s Apple Silicon od 1.6 taky: stáhne balíček z GitHub Release, zkontroluje podpis a verzi, po zavření vymění aplikaci a spustí novou. Na Linuxu a Intel Macu otevře stránku projektu. Tlačítko zmodrá, až je balíček pro tvůj systém nahraný.
 - **Widget (1.3):** malý panel v pravém horním rohu obrazovky, nad všemi okny (i nad celou obrazovkou). Ukazuje otevřená spojení i uložené počítače: jedno kliknutí přepne, nebo se rovnou připojí. Jde přetáhnout jinam, šipka ho vrátí do rohu, špendlík ho drží nahoře. Zapíná se v liště nebo v ikoně v oznamovací oblasti.
 - **Schránka (1.2):** text zkopírovaný na jednom počítači vložíš Ctrl+V na druhém, oběma směry. Soubory zkopírované u sebe (Ctrl+C v Průzkumníku/Finderu) vložíš Ctrl+V do vzdálené obrazovky a nakopírují se do vzdálené složky. Ve správci **Soubory** funguje Ctrl+C / Ctrl+X v jednom panelu a Ctrl+V v druhém.
 - **Zvuk (1.2):** zvuk sdíleného počítače hraje u tebe (sdílený Windows nebo macOS 13+; z Linuxu zvuk nejde). Hraje jen aktuálně zobrazená relace.
@@ -35,7 +35,7 @@ Funguje v místní síti (port **47800**; na Windows si Swapper při prvním zap
 |---|---|
 | Windows | [`Swapper-Setup-1.5.0.exe`](download/Swapper-Setup-1.5.0.exe) (instaluje se jen pro tebe, nepotřebuje admina) |
 | Linux | `Swapper-1.5.0.AppImage` (`chmod +x` a spustit; ovládání vyžaduje X11 session, ne Wayland) |
-| macOS | sestav ze zdrojáků na Macu: `npm install && npm run dist:mac` |
+| macOS (Apple Silicon) | `Swapper-1.6.0-mac-arm64.zip` z [Releases](https://github.com/JacobL-dot/swapper/releases): rozbalit, přetáhnout do Aplikací. Aplikace není ověřená Applem, první spuštění povol v Nastavení systému → Soukromí a zabezpečení → **Přesto otevřít**. Další verze už tlačítkem aktualizace. |
 
 Windows SmartScreen může ukázat varování, protože aplikace není podepsaná certifikátem: **Další informace → Přesto spustit**.
 
@@ -48,9 +48,11 @@ npm install
 npm start          # spustí aplikaci
 npm test           # testy pomocných funkcí
 npm run dist:win   # Windows zip + instalátor (potřebuje makensis)
-npm run dist:mac   # na Macu
+npm run dist:mac   # na Macu: dist/Swapper-<verze>-mac-arm64.zip pro tlačítko aktualizace
 npm run dist:linux
 ```
+
+Vydání verze: zvednout `version` v `package.json` (a `-DVERSION` v `dist:win`), dát instalátor pro Windows do `download/` a balíček pro Mac nahrát na Mac: `gh release create v<verze> dist/Swapper-<verze>-mac-arm64.zip`. Každý systém uvidí aktualizaci, až je jeho balíček venku.
 
 Struktura: `main.js` (okno, server pro připojení, vkládání myši/kláves, soubory), `preload.js` (bezpečný most), `renderer/` (rozhraní), `lib/shared.js` (klávesy, přenosový formát), `lib/i18n.js` (překlady – nový jazyk = zkopírovat blok `en`).
 
