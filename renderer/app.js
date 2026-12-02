@@ -1,4 +1,4 @@
-/* global SwapperLib */
+/* global SwapperLib, SwapperI18n */
 const L = SwapperLib;
 let t = SwapperI18n.make('en');
 let locale = 'en';
@@ -9,15 +9,17 @@ function applyI18n(root = document) {
 const api = window.swapper;
 const $ = (s, el = document) => el.querySelector(s);
 const CHUNK = 128 * 1024; // fits the WebRTC data-channel message limit (256 kB) with room for the header
+// Default cap on the encoded width: 4K frames cost too much encode time. The viewer can pick another (0 = original).
+let hostMaxWidth = 2560;
 let info = { hostname: '', platform: '', port: 47800 };
 
 // ================= small UI helpers
 function toast(msg, kind = '') {
-  const t = document.createElement('div');
-  t.className = 'toast ' + kind;
-  t.textContent = msg;
-  $('#toasts').append(t);
-  setTimeout(() => t.remove(), kind === 'err' ? 6000 : 3500);
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind;
+  el.textContent = msg;
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), kind === 'err' ? 6000 : 3500);
 }
 
 function ask(title, value = '') {
@@ -35,17 +37,40 @@ function ask(title, value = '') {
 
 const fmtDate = (ms) => (ms ? new Date(ms).toLocaleString(locale, { day: 'numeric', month: 'numeric', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '');
 const PLATFORM = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' };
+const cleanErr = (err) => String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } },
+};
 
 // ================= HOST: this computer shares its screen
 const hostCard = $('#host-card');
 let hostPc = null, hostStream = null, hostSender = null, hostCtl = null;
 
 function renderHost(h) {
-  if (!h) { hostCard.dataset.state = 'off'; return; }
-  $('#host-addr').textContent = h.addresses[0] || t('noNetwork');
-  $('#host-other').textContent = h.addresses.length > 1 ? t('otherAddresses', { list: h.addresses.slice(1).join(', ') }) : '';
-  $('#host-code').textContent = L.formatCode(h.code);
-  if (hostCard.dataset.state === 'off') hostCard.dataset.state = h.connected ? 'connected' : 'waiting';
+  if (!h || !h.running) { hostCard.dataset.state = 'off'; $('#host-toggle').checked = false; }
+  else {
+    $('#host-toggle').checked = true;
+    $('#host-addr').textContent = h.addresses[0] || t('noNetwork');
+    $('#host-other').textContent = h.addresses.length > 1 ? t('otherAddresses', { list: h.addresses.slice(1).join(', ') }) : '';
+    $('#host-code').textContent = L.formatCode(h.code);
+    if (hostCard.dataset.state === 'off') hostCard.dataset.state = h.connected ? 'connected' : 'waiting';
+  }
+  if (!h) return;
+  $('#host-autostart').checked = !!h.autostart;
+  const box = $('#paired');
+  box.innerHTML = '';
+  for (const d of h.trusted || []) {
+    const row = document.createElement('div');
+    row.className = 'item';
+    row.innerHTML = `<span class="status-dot"></span><span class="nm"><span></span><small></small></span><span></span>
+      <button class="icon-btn" title="${t('forget')}"><svg><use href="#i-x"/></svg></button>`;
+    row.querySelector('.nm span').textContent = d.name;
+    row.querySelector('.nm small').textContent = t('lastSeen', { date: fmtDate(d.lastSeen) });
+    row.querySelector('button').onclick = async () => renderHost(await api.host.forget(d.id));
+    box.append(row);
+  }
+  $('#paired-box').hidden = !(h.trusted || []).length;
 }
 
 $('#host-toggle').addEventListener('change', async (e) => {
@@ -56,9 +81,10 @@ $('#host-toggle').addEventListener('change', async (e) => {
   } else {
     await api.host.stop();
     stopHostSession();
-    renderHost(null);
+    renderHost({ ...(await api.host.state()), running: false });
   }
 });
+$('#host-autostart').addEventListener('change', async (e) => renderHost(await api.host.autostart(e.target.checked)));
 $('#host-regen').onclick = async () => renderHost(await api.host.regen());
 $('#host-kick').onclick = () => api.host.kick();
 api.host.onInfo(renderHost);
@@ -78,43 +104,69 @@ api.host.onPeer(async (p) => {
 api.host.onSignal(async (d) => {
   if (!hostPc) return;
   try {
-    if (d.sdp) await hostPc.setRemoteDescription(d.sdp);
+    if (d.sdp) await hostPc.setRemoteDescription({ type: d.sdp.type, sdp: L.tuneSdp(d.sdp.sdp) });
     else if (d.candidate) await hostPc.addIceCandidate(d.candidate);
   } catch (err) { console.warn('signal', err); }
 });
 
 async function captureScreen() {
-  const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30, max: 60 } }, audio: false });
-  s.getVideoTracks()[0].contentHint = 'detail'; // keep text sharp rather than smooth motion
+  const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 60, max: 60 } }, audio: false });
+  s.getVideoTracks()[0].contentHint = 'detail'; // keep text sharp
   return s;
+}
+
+function encodingFor(track) {
+  const w = track.getSettings().width || 0;
+  return { maxBitrate: 25_000_000, maxFramerate: 60, scaleResolutionDownBy: hostMaxWidth && w > hostMaxWidth ? w / hostMaxWidth : 1 };
+}
+
+// H.264 is hardware-encoded on most Windows and Mac machines, which cuts encode time a lot.
+// If it turns out to be the software encoder, VP8 is faster, so we switch (see checkEncoder).
+function preferCodecs(transceiver, h264 = true) {
+  const caps = RTCRtpSender.getCapabilities('video');
+  if (!caps || !transceiver.setCodecPreferences) return;
+  const rank = (c) => (h264 && c.mimeType === 'video/H264' && /packetization-mode=1/.test(c.sdpFmtpLine || '') ? 0 : c.mimeType === 'video/VP8' ? 1 : c.mimeType === 'video/H264' ? 2 : 3);
+  try { transceiver.setCodecPreferences([...caps.codecs].sort((a, b) => rank(a) - rank(b))); } catch { /* keep browser default */ }
 }
 
 async function startHostSession() {
   stopHostSession();
+  hostMaxWidth = 2560;
   hostStream = await captureScreen();
+  const track = hostStream.getVideoTracks()[0];
   const pc = (hostPc = new RTCPeerConnection());
-  hostSender = pc.addTrack(hostStream.getVideoTracks()[0], hostStream);
+  const tr = pc.addTransceiver(track, { direction: 'sendonly', streams: [hostStream], sendEncodings: [encodingFor(track)] });
+  hostSender = tr.sender;
+  preferCodecs(tr);
   try {
     const p = hostSender.getParameters();
-    p.degradationPreference = 'maintain-resolution';
-    if (!p.encodings || !p.encodings.length) p.encodings = [{}];
-    p.encodings[0].maxBitrate = 10_000_000;
+    p.degradationPreference = 'balanced'; // under load drop a little of both instead of stalling frames
     await hostSender.setParameters(p);
   } catch { /* parameters are a nice-to-have */ }
 
   hostCtl = pc.createDataChannel('ctl');
+  const mv = pc.createDataChannel('mv', { ordered: false, maxRetransmits: 0 }); // mouse moves: a late one is useless
   const files = pc.createDataChannel('files');
   files.binaryType = 'arraybuffer';
+  mv.onmessage = (e) => api.input(JSON.parse(e.data));
 
   const sendDisplays = async () => hostCtl.readyState === 'open' && hostCtl.send(JSON.stringify({ t: 'displays', ...(await api.host.displays()) }));
   hostCtl.onopen = sendDisplays;
   hostCtl.onmessage = async (e) => {
     const m = JSON.parse(e.data);
+    if (m.t === 'pause' || m.t === 'resume') { if (hostSender.track) hostSender.track.enabled = m.t === 'resume'; return; }
+    if (m.t === 'quality') {
+      hostMaxWidth = Math.max(0, Number(m.maxWidth) || 0);
+      try { const p = hostSender.getParameters(); Object.assign(p.encodings[0], encodingFor(hostSender.track)); await hostSender.setParameters(p); } catch { /* ignore */ }
+      return;
+    }
     if (m.t !== 'display') return api.input(m);
     await api.host.setDisplay(m.index);
     const s = await captureScreen();
-    await hostSender.replaceTrack(s.getVideoTracks()[0]);
-    hostStream.getTracks().forEach((t) => t.stop());
+    const nt = s.getVideoTracks()[0];
+    await hostSender.replaceTrack(nt);
+    try { const p = hostSender.getParameters(); Object.assign(p.encodings[0], encodingFor(nt)); await hostSender.setParameters(p); } catch { /* ignore */ }
+    hostStream.getTracks().forEach((x) => x.stop());
     hostStream = s;
     sendDisplays();
   };
@@ -138,252 +190,428 @@ async function startHostSession() {
   pc.onicecandidate = (e) => e.candidate && api.host.signal({ candidate: e.candidate.toJSON() });
   await pc.setLocalDescription(await pc.createOffer());
   api.host.signal({ sdp: pc.localDescription.toJSON() });
+  setTimeout(() => checkEncoder(pc, tr), 4000);
+}
+
+async function checkEncoder(pc, tr) {
+  if (pc !== hostPc) return;
+  let impl = '';
+  (await pc.getStats()).forEach((r) => { if (r.type === 'outbound-rtp' && r.kind === 'video') impl = r.encoderImplementation || ''; });
+  if (!/OpenH264/i.test(impl)) return; // hardware H.264 (or already VP8): keep it
+  preferCodecs(tr, false);
+  await pc.setLocalDescription(await pc.createOffer());
+  api.host.signal({ sdp: pc.localDescription.toJSON() });
 }
 
 function stopHostSession() {
   if (hostPc) hostPc.close();
-  if (hostStream) hostStream.getTracks().forEach((t) => t.stop());
+  if (hostStream) hostStream.getTracks().forEach((x) => x.stop());
   hostPc = hostStream = hostSender = hostCtl = null;
 }
 
-const cleanErr = (err) => String((err && err.message) || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+// ================= VIEWER: any number of open sessions, one shown at a time
+const sessionView = $('#session');
+const sessions = new Map();
+let activeId = null;
+let sessionSeq = 0;
+const deviceId = store.get('deviceId', null) || (() => { const id = crypto.randomUUID(); store.set('deviceId', id); return id; })();
 
-// ================= VIEWER: control another computer
-const session = $('#session');
-const video = $('#remote');
-let vws = null, vpc = null, vctl = null, vfiles = null, remote = null, statsTimer = null;
-let rpcSeq = 0;
-let filesReady = false;
-const rpcWait = new Map();
+// saved computers: { addr, name, platform, token }
+const devices = {
+  all: () => store.get('devices', []),
+  save(d) { store.set('devices', [{ ...this.find(d.addr), ...d }, ...this.all().filter((x) => x.addr !== d.addr)]); renderDevices(); },
+  find: (addr) => store.get('devices', []).find((x) => x.addr === addr),
+  remove(addr) { store.set('devices', this.all().filter((x) => x.addr !== addr)); renderDevices(); },
+};
 
-function setMsg(t) { $('#c-msg').textContent = t || ''; }
+class Session {
+  constructor(addr, name) {
+    this.id = ++sessionSeq;
+    this.addr = addr;
+    this.name = name || addr;
+    this.platform = '';
+    this.state = 'connecting'; // connecting | live | reconnecting
+    this.stats = '';
+    this.rtt = null;
+    this.rpcSeq = 0;
+    this.rpcWait = new Map();
+    this.closed = false;
+    this.retries = 0;
+    this.video = Object.assign(document.createElement('video'), { autoplay: true, playsInline: true, muted: true, tabIndex: 0, className: 'remote' });
+    $('#stage').prepend(this.video);
+    attachInput(this);
+    this.fs = remoteFsFor(this);
+    sessions.set(this.id, this);
+  }
+
+  // creds: { code } for a first connection, { token } for a saved computer
+  connect(creds) {
+    return new Promise((resolve, reject) => {
+      const target = /^[^:]+:\d+$/.test(this.addr) ? this.addr : `${this.addr}:${info.port}`;
+      let ws, opened = false, settled = false, welcomed = false;
+      const fail = (msg) => { if (!settled) { settled = true; clearTimeout(timer); reject(new Error(msg)); } };
+      const timer = setTimeout(() => { fail(t('noReply')); ws && ws.close(); }, creds.token ? 15000 : 100000);
+      try { ws = this.ws = new WebSocket(`ws://${target}`); } catch { return fail(t('invalidAddr')); }
+      ws.onopen = () => { opened = true; ws.send(JSON.stringify({ t: 'hello', ...creds, name: info.hostname, deviceId })); };
+      ws.onerror = () => { if (!opened) fail(t('cannotReach', { addr: this.addr })); };
+      ws.onclose = () => { fail(t('ended')); if (welcomed && this.ws === ws) this.dropped(); };
+      ws.onmessage = async (e) => {
+        const m = JSON.parse(e.data);
+        if (m.t === 'error') { this.errorKey = m.key; return fail(t(m.key)); }
+        if (m.t === 'welcome') {
+          settled = welcomed = true;
+          clearTimeout(timer);
+          this.name = m.name;
+          this.platform = m.platform;
+          this.retries = 0;
+          devices.save({ addr: this.addr, name: m.name, platform: m.platform, ...(m.token ? { token: m.token } : {}) });
+          this.startPeer();
+          resolve(this);
+          return;
+        }
+        if (m.t === 'signal' && this.pc) {
+          const d = m.data;
+          try {
+            if (d.sdp) {
+              await this.pc.setRemoteDescription(d.sdp);
+              await this.pc.setLocalDescription(await this.pc.createAnswer());
+              ws.send(JSON.stringify({ t: 'signal', data: { sdp: this.pc.localDescription.toJSON() } }));
+            } else if (d.candidate) await this.pc.addIceCandidate(d.candidate);
+          } catch (err) { console.warn('signal', err); }
+        }
+      };
+    });
+  }
+
+  startPeer() {
+    if (this.pc) this.pc.close();
+    const pc = (this.pc = new RTCPeerConnection());
+    pc.ontrack = (e) => {
+      // Play frames as soon as they arrive instead of buffering for smoothness.
+      try { e.receiver.jitterBufferTarget = 0; } catch { /* older engines */ }
+      try { e.receiver.playoutDelayHint = 0; } catch { /* older engines */ }
+      this.video.srcObject = e.streams[0] || new MediaStream([e.track]);
+      this.video.onloadedmetadata = () => { this.state = 'live'; changed(); };
+    };
+    pc.ondatachannel = (e) => {
+      const ch = e.channel;
+      if (ch.label === 'ctl') {
+        this.ctl = ch;
+        ch.onopen = () => {
+          this.sendCtl({ t: this.id === activeId ? 'resume' : 'pause' });
+          this.sendCtl({ t: 'quality', maxWidth: this.quality() });
+        };
+        ch.onmessage = (ev) => {
+          const m = JSON.parse(ev.data);
+          if (m.t === 'displays') { this.displays = m; if (this.id === activeId) renderDisplays(); }
+        };
+      } else if (ch.label === 'mv') {
+        this.mv = ch;
+      } else if (ch.label === 'files') {
+        this.files = ch;
+        ch.binaryType = 'arraybuffer';
+        ch.onmessage = (ev) => this.onRpcReply(ev);
+        ch.onclose = () => this.failRpc(t('lost'));
+      }
+    };
+    pc.onicecandidate = (e) => e.candidate && this.ws && this.ws.readyState === 1 && this.ws.send(JSON.stringify({ t: 'signal', data: { candidate: e.candidate.toJSON() } }));
+    pc.onconnectionstatechange = () => { if (pc === this.pc && pc.connectionState === 'failed') this.dropped(); };
+  }
+
+  // Connection lost: saved computers reconnect by themselves, others close.
+  dropped() {
+    if (this.closed || this.state === 'reconnecting') return;
+    const dev = devices.find(this.addr);
+    if (!dev || !dev.token) { toast(`${this.name}: ${t('ended')}`); return this.close(); }
+    this.state = 'reconnecting';
+    changed();
+    this.reconnect(dev.token);
+  }
+
+  async reconnect(token) {
+    while (!this.closed) {
+      await new Promise((r) => setTimeout(r, Math.min(15000, 1000 * 2 ** this.retries++)));
+      if (this.closed) return;
+      if (this.ws) { this.ws.onclose = null; this.ws.close(); }
+      try { await this.connect({ token }); return; } catch {
+        if (this.errorKey === 'tokenInvalid') { toast(`${this.name}: ${t('tokenInvalid')}`, 'err'); devices.save({ addr: this.addr, token: null }); return this.close(); }
+      }
+    }
+  }
+
+  quality() { const d = devices.find(this.addr); return d && d.quality != null ? d.quality : 2560; }
+
+  sendCtl(m) { if (this.ctl && this.ctl.readyState === 'open') this.ctl.send(JSON.stringify(m)); }
+  sendMove(m) { const ch = this.mv && this.mv.readyState === 'open' ? this.mv : null; if (ch) ch.send(JSON.stringify(m)); else this.sendCtl(m); }
+
+  rpc(m, a = [], payload = null) {
+    return new Promise((res, rej) => {
+      if (!this.files || this.files.readyState !== 'open') return rej(new Error(t('filesNotReady')));
+      const id = ++this.rpcSeq;
+      this.rpcWait.set(id, { res, rej, m });
+      this.files.send(L.encode({ id, m, a }, payload));
+    });
+  }
+  onRpcReply(e) {
+    const { header: h, payload } = L.decode(e.data);
+    const p = this.rpcWait.get(h.id);
+    if (!p) return;
+    this.rpcWait.delete(h.id);
+    if (h.e) p.rej(new Error(h.e));
+    else p.res(p.m === 'read' ? payload || new Uint8Array(0) : h.r);
+  }
+  failRpc(msg) { for (const p of this.rpcWait.values()) p.rej(new Error(msg)); this.rpcWait.clear(); }
+
+  async updateStats() {
+    if (!this.pc) return;
+    let rtt = null, fps = null;
+    (await this.pc.getStats()).forEach((r) => {
+      if (r.type === 'candidate-pair' && r.nominated && r.currentRoundTripTime != null) rtt = Math.round(r.currentRoundTripTime * 1000);
+      if (r.type === 'inbound-rtp' && r.kind === 'video' && r.framesPerSecond != null) fps = Math.round(r.framesPerSecond);
+    });
+    this.rtt = rtt;
+    const parts = [];
+    if (rtt != null) parts.push(`${rtt} ms`);
+    if (fps != null && this.id === activeId) parts.push(`${fps} fps`);
+    if (this.id === activeId && this.video.videoWidth) parts.push(`${this.video.videoWidth}×${this.video.videoHeight}`);
+    this.stats = parts.join(' · ');
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.ws) { this.ws.onclose = null; this.ws.close(); }
+    if (this.pc) this.pc.close();
+    this.failRpc(t('ended'));
+    this.video.srcObject = null;
+    this.video.remove();
+    sessions.delete(this.id);
+    if (activeId === this.id) activate([...sessions.keys()].pop() ?? null);
+    else changed();
+  }
+}
+
+// Open (or show) a session. Returns the session or throws with a user-facing message.
+async function openSession(addr, creds, { show = true } = {}) {
+  const existing = [...sessions.values()].find((s) => s.addr === addr);
+  if (existing) { if (show) activate(existing.id); return existing; }
+  const dev = devices.find(addr);
+  const s = new Session(addr, dev && dev.name);
+  changed();
+  try {
+    await s.connect(creds);
+  } catch (err) {
+    if (s.errorKey === 'tokenInvalid') devices.save({ addr, token: null });
+    s.close();
+    throw err;
+  }
+  if (show) activate(s.id);
+  else changed();
+  return s;
+}
+
+function activate(id) {
+  const s = id != null ? sessions.get(id) : null;
+  activeId = s ? s.id : null;
+  for (const x of sessions.values()) {
+    x.video.classList.toggle('active', x === s);
+    x.sendCtl({ t: x === s ? 'resume' : 'pause' }); // hidden sessions stop sending video, but stay connected
+  }
+  if (s) {
+    document.body.dataset.view = 'session';
+    if (sessionView.classList.contains('files-open')) setupFiles();
+    renderDisplays();
+    $('#r-quality').value = String(s.quality());
+    showDock();
+    s.video.focus();
+  } else {
+    document.body.dataset.view = 'home';
+    sessionView.classList.remove('files-open');
+  }
+  changed();
+}
+api.sessions.onActivate((id) => activate(id));
+
+function renderDisplays() {
+  const s = sessions.get(activeId);
+  const sel = $('#r-display');
+  sel.innerHTML = '';
+  const d = s && s.displays;
+  if (!d) { sel.style.display = 'none'; return; }
+  for (const x of d.list) sel.add(new Option(x.label, x.index, false, x.index === d.current));
+  sel.style.display = d.list.length > 1 ? '' : 'none';
+}
+
+// Anything about sessions changed: redraw tabs, saved-computer list and the widget.
+function changed() {
+  const cur = sessions.get(activeId);
+  sessionView.classList.toggle('live', !!cur && cur.state === 'live');
+  const tabs = $('#tabs');
+  tabs.innerHTML = '';
+  for (const s of sessions.values()) {
+    const b = document.createElement('button');
+    b.className = 'tab' + (s.id === activeId ? ' active' : '') + (s.state !== 'live' ? ' busy' : '');
+    b.innerHTML = '<span class="status-dot"></span><span><b></b><i></i></span>';
+    b.querySelector('b').textContent = s.name;
+    b.querySelector('i').textContent = s.state === 'reconnecting' ? t('reconnecting') : s.state === 'connecting' ? t('connecting') : (s.stats || PLATFORM[s.platform] || '');
+    b.onclick = () => activate(s.id);
+    tabs.append(b);
+  }
+  renderDevices();
+  api.sessions.update([...sessions.values()].map((s) => ({
+    id: s.id, name: s.name, platform: PLATFORM[s.platform] || '', state: s.state, active: s.id === activeId, rtt: s.rtt,
+  })));
+}
+
+setInterval(async () => {
+  await Promise.all([...sessions.values()].map((s) => s.updateStats().catch(() => {})));
+  if (sessions.size) changed();
+}, 1500);
+
+$('#b-home').onclick = () => activate(null);
+$('#b-leave').onclick = () => { const s = sessions.get(activeId); if (s) s.close(); };
+$('#b-full').onclick = () => api.toggleFullscreen();
+$('#b-widget').onclick = async () => {
+  info.widget = await api.widget.set(!info.widget);
+  $('#b-widget').classList.toggle('active', info.widget);
+};
+$('#r-quality').onchange = (e) => {
+  const s = sessions.get(activeId);
+  if (!s) return;
+  devices.save({ addr: s.addr, quality: Number(e.target.value) });
+  s.sendCtl({ t: 'quality', maxWidth: Number(e.target.value) });
+};
+$('#r-display').onchange = (e) => { const s = sessions.get(activeId); if (s) s.sendCtl({ t: 'display', index: Number(e.target.value) }); };
+
+// ---- connect form
+function setMsg(m) { $('#c-msg').textContent = m || ''; }
 function busy(on) {
   const b = $('#c-go');
   b.disabled = on;
   b.firstElementChild.textContent = on ? t('waitingApproval') : t('connect');
 }
-
 $('#c-code').addEventListener('input', (e) => {
   const d = e.target.value.replace(/\D/g, '').slice(0, 6);
   e.target.value = d.length > 3 ? d.slice(0, 3) + ' ' + d.slice(3) : d;
 });
-
-$('#connect-form').addEventListener('submit', (e) => {
+$('#connect-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  connect($('#c-addr').value.trim(), $('#c-code').value.replace(/\D/g, ''));
-});
-
-function connect(addr, code) {
+  const addr = $('#c-addr').value.trim(), code = $('#c-code').value.replace(/\D/g, '');
   if (!addr || code.length !== 6) return setMsg(t('enterAddrCode'));
-  if (vws) return;
   setMsg('');
   busy(true);
-  const target = addr.includes(':') && !addr.includes(']') && addr.split(':').length === 2 ? addr : `${addr}:${info.port}`;
-  let opened = false, done = false;
-  const fail = (msg) => {
-    if (done) return;
-    done = true;
-    busy(false);
-    setMsg(msg);
-    leave(true);
-  };
-  const timer = setTimeout(() => fail(t('noReply')), 100000);
+  try { await openSession(addr, { code }); $('#c-code').value = ''; } catch (err) { setMsg(err.message); }
+  busy(false);
+});
 
-  try { vws = new WebSocket(`ws://${target}`); } catch { clearTimeout(timer); return fail(t('invalidAddr')); }
-  vws.onopen = () => { opened = true; vws.send(JSON.stringify({ t: 'hello', code, name: info.hostname })); };
-  vws.onerror = () => { if (!opened) { clearTimeout(timer); fail(t('cannotReach', { addr })); } };
-  vws.onclose = () => {
-    clearTimeout(timer);
-    if (document.body.dataset.view === 'session') { toast(t('ended')); leave(); }
-    else fail($('#c-msg').textContent || t('ended'));
-  };
-  vws.onmessage = async (e) => {
-    const m = JSON.parse(e.data);
-    if (m.t === 'error') { clearTimeout(timer); return fail(t(m.key)); }
-    if (m.t === 'welcome') {
-      clearTimeout(timer);
-      done = true;
-      busy(false);
-      remote = m;
-      saveRecent(addr, m.name);
-      startViewer();
-      return;
-    }
-    if (m.t === 'signal' && vpc) {
-      const d = m.data;
-      try {
-        if (d.sdp) {
-          await vpc.setRemoteDescription(d.sdp);
-          await vpc.setLocalDescription(await vpc.createAnswer());
-          vws.send(JSON.stringify({ t: 'signal', data: { sdp: vpc.localDescription.toJSON() } }));
-        } else if (d.candidate) await vpc.addIceCandidate(d.candidate);
-      } catch (err) { console.warn('signal', err); }
-    }
-  };
+// ---- saved computers
+async function connectSaved(dev, show = true) {
+  if (!dev.token) { $('#c-addr').value = dev.addr; $('#c-code').focus(); return; }
+  try { await openSession(dev.addr, { token: dev.token }, { show }); } catch (err) {
+    if (show) { toast(`${dev.name || dev.addr}: ${err.message}`, 'err'); if (!devices.find(dev.addr)?.token) { $('#c-addr').value = dev.addr; $('#c-code').focus(); } }
+  }
 }
 
-function startViewer() {
-  $('#r-name').textContent = `${remote.name} · ${PLATFORM[remote.platform] || remote.platform}`;
-  $('#r-stats').textContent = t('connecting');
-  session.classList.remove('live', 'files-open');
-  filesReady = false;
-  document.body.dataset.view = 'session';
-  showDock();
-
-  vpc = new RTCPeerConnection();
-  vpc.ontrack = (e) => {
-    video.srcObject = e.streams[0] || new MediaStream([e.track]);
-    video.onloadedmetadata = () => session.classList.add('live');
-  };
-  vpc.ondatachannel = (e) => {
-    const ch = e.channel;
-    if (ch.label === 'ctl') {
-      vctl = ch;
-      ch.onmessage = (ev) => {
-        const m = JSON.parse(ev.data);
-        if (m.t === 'displays') {
-          const sel = $('#r-display');
-          sel.innerHTML = '';
-          for (const d of m.list) sel.add(new Option(d.label, d.index, false, d.index === m.current));
-          sel.style.display = m.list.length > 1 ? '' : 'none';
-        }
-      };
-    } else if (ch.label === 'files') {
-      vfiles = ch;
-      ch.binaryType = 'arraybuffer';
-      ch.onmessage = onRpcReply;
-      ch.onclose = () => { for (const p of rpcWait.values()) p.rej(new Error(t('lost'))); rpcWait.clear(); };
-    }
-  };
-  vpc.onicecandidate = (e) => e.candidate && vws && vws.readyState === 1 && vws.send(JSON.stringify({ t: 'signal', data: { candidate: e.candidate.toJSON() } }));
-  vpc.onconnectionstatechange = () => {
-    if (vpc && vpc.connectionState === 'failed') { toast(t('lost'), 'err'); leave(); }
-  };
-  statsTimer = setInterval(updateStats, 1500);
+function renderDevices() {
+  const list = devices.all();
+  $('#devices-box').hidden = !list.length;
+  const box = $('#devices');
+  box.innerHTML = '';
+  for (const d of list) {
+    const s = [...sessions.values()].find((x) => x.addr === d.addr);
+    const row = document.createElement('div');
+    row.className = 'item' + (s ? (s.state === 'live' ? ' on' : ' busy') : '');
+    row.innerHTML = `<span class="status-dot"></span><span class="nm"><span></span><small></small></span>
+      <button class="btn small"></button><button class="icon-btn" title="${t('forget')}"><svg><use href="#i-x"/></svg></button>`;
+    row.querySelector('.nm span').textContent = d.name || d.addr;
+    row.querySelector('.nm small').textContent = `${d.addr}${d.platform ? ' · ' + (PLATFORM[d.platform] || d.platform) : ''}`;
+    const go = row.querySelector('.btn');
+    go.textContent = s ? t('switchTo') : t('connect');
+    go.onclick = () => (s ? activate(s.id) : connectSaved(d));
+    row.querySelector('.icon-btn').onclick = () => devices.remove(d.addr);
+    box.append(row);
+  }
 }
-
-async function updateStats() {
-  if (!vpc) return;
-  let rtt = null, fps = null;
-  (await vpc.getStats()).forEach((r) => {
-    if (r.type === 'candidate-pair' && r.nominated && r.currentRoundTripTime != null) rtt = Math.round(r.currentRoundTripTime * 1000);
-    if (r.type === 'inbound-rtp' && r.kind === 'video' && r.framesPerSecond != null) fps = Math.round(r.framesPerSecond);
-  });
-  const parts = [];
-  if (rtt != null) parts.push(`${rtt} ms`);
-  if (fps != null) parts.push(`${fps} fps`);
-  if (video.videoWidth) parts.push(`${video.videoWidth}×${video.videoHeight}`);
-  $('#r-stats').textContent = parts.join(' · ') || t('connecting');
-}
-
-function leave(silent) {
-  clearInterval(statsTimer);
-  if (vws) { vws.onclose = null; vws.close(); }
-  if (vpc) vpc.close();
-  vws = vpc = vctl = vfiles = remote = null;
-  video.srcObject = null;
-  for (const p of rpcWait.values()) p.rej(new Error(t('ended')));
-  rpcWait.clear();
-  session.classList.remove('live', 'files-open');
-  document.body.dataset.view = 'home';
-  if (!silent) busy(false);
-}
-
-$('#b-leave').onclick = () => leave();
-$('#b-full').onclick = () => api.toggleFullscreen();
-$('#r-display').onchange = (e) => sendCtl({ t: 'display', index: Number(e.target.value) });
+$('#autoconnect').addEventListener('change', (e) => store.set('autoconnect', e.target.checked));
 
 // ---- dock auto-hide
 let dockTimer = null;
 function showDock() {
-  session.classList.remove('dock-hidden');
+  sessionView.classList.remove('dock-hidden');
   clearTimeout(dockTimer);
   dockTimer = setTimeout(() => {
-    if (!session.classList.contains('files-open') && !$('#dock').matches(':hover')) session.classList.add('dock-hidden');
+    if (!sessionView.classList.contains('files-open') && !$('#dock').matches(':hover')) sessionView.classList.add('dock-hidden');
   }, 2500);
 }
-session.addEventListener('mousemove', (e) => { if (e.clientY < 90) showDock(); });
+sessionView.addEventListener('mousemove', (e) => { if (e.clientY < 90) showDock(); });
 
-// ---- input capture
-function sendCtl(m) { if (vctl && vctl.readyState === 'open') vctl.send(JSON.stringify(m)); }
-function norm(e) {
+// ---- input capture (per session video)
+function norm(e, video) {
   const r = video.getBoundingClientRect();
   const c = L.contentRect(video.videoWidth, video.videoHeight, r.width, r.height);
   return { x: (e.clientX - r.left - c.x) / c.w, y: (e.clientY - r.top - c.y) / c.h };
 }
-let moveQueued = null;
-video.addEventListener('mousemove', (e) => {
-  if (!moveQueued) setTimeout(() => { sendCtl({ t: 'move', ...moveQueued }); moveQueued = null; }, 12); // timer, not rAF: rAF pauses when the window is occluded
-  moveQueued = norm(e);
-});
-const held = new Set();
-video.addEventListener('mousedown', (e) => {
-  e.preventDefault();
-  video.focus();
-  held.add(e.button);
-  sendCtl({ t: 'button', down: true, button: e.button, ...norm(e) });
-});
+const held = new Map(); // button -> session
+function attachInput(s) {
+  const v = s.video;
+  v.addEventListener('mousemove', (e) => s.sendMove({ t: 'move', ...norm(e, v) }));
+  v.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    v.focus();
+    held.set(e.button, s);
+    s.sendCtl({ t: 'button', down: true, button: e.button, ...norm(e, v) });
+  });
+  v.addEventListener('wheel', (e) => { e.preventDefault(); s.sendCtl({ t: 'wheel', dx: e.deltaX, dy: e.deltaY }); }, { passive: false });
+  v.addEventListener('contextmenu', (e) => e.preventDefault());
+}
 window.addEventListener('mouseup', (e) => {
-  if (!held.delete(e.button)) return;
-  sendCtl({ t: 'button', down: false, button: e.button, ...norm(e) });
+  const s = held.get(e.button);
+  if (!s) return;
+  held.delete(e.button);
+  s.sendCtl({ t: 'button', down: false, button: e.button, ...norm(e, s.video) });
 });
-video.addEventListener('wheel', (e) => { e.preventDefault(); sendCtl({ t: 'wheel', dx: e.deltaX, dy: e.deltaY }); }, { passive: false });
-video.addEventListener('contextmenu', (e) => e.preventDefault());
 
-const capturingKeys = () => document.body.dataset.view === 'session' && !session.classList.contains('files-open') && $('#modal').hidden;
+const capturing = () => (document.body.dataset.view === 'session' && !sessionView.classList.contains('files-open') && $('#modal').hidden ? sessions.get(activeId) : null);
 let metaAlone = false;
 function keyEvent(e) {
   return { code: e.code, key: e.key, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey, altGraph: e.getModifierState('AltGraph') };
 }
 window.addEventListener('keydown', (e) => {
-  if (!capturingKeys()) return;
+  const s = capturing();
+  if (!s) return;
   e.preventDefault();
   metaAlone = /^(Meta|OS)/.test(e.code);
   const ev = keyEvent(e);
   const c = L.classifyKey(ev);
   if (!c) return;
-  if (c.type === 'text') sendCtl({ t: 'text', text: c.text });
-  else sendCtl({ t: 'key', key: c.key, down: true, mods: L.modifiers(ev) });
+  if (c.type === 'text') s.sendCtl({ t: 'text', text: c.text });
+  else s.sendCtl({ t: 'key', key: c.key, down: true, mods: L.modifiers(ev) });
 });
 window.addEventListener('keyup', (e) => {
-  if (!capturingKeys()) return;
+  const s = capturing();
+  if (!s) return;
   e.preventDefault();
-  if (/^(Meta|OS)/.test(e.code) && metaAlone) return sendCtl({ t: 'tap', key: 'command' });
+  if (/^(Meta|OS)/.test(e.code) && metaAlone) return s.sendCtl({ t: 'tap', key: 'command' });
   const ev = keyEvent(e);
   const c = L.classifyKey(ev);
-  if (c && c.type === 'key') sendCtl({ t: 'key', key: c.key, down: false, mods: L.modifiers(ev) });
+  if (c && c.type === 'key') s.sendCtl({ t: 'key', key: c.key, down: false, mods: L.modifiers(ev) });
 });
 
 // ================= FILES
-function rpc(m, a = [], payload = null) {
-  return new Promise((res, rej) => {
-    if (!vfiles || vfiles.readyState !== 'open') return rej(new Error(t('filesNotReady')));
-    const id = ++rpcSeq;
-    rpcWait.set(id, { res, rej, m });
-    vfiles.send(L.encode({ id, m, a }, payload));
-  });
+function remoteFsFor(s) {
+  return {
+    home: () => s.rpc('home'),
+    list: (d) => s.rpc('list', [d]),
+    stat: (p) => s.rpc('stat', [p]),
+    read: (p, o, n) => s.rpc('read', [p, o, n]),
+    writeOpen: (d, n) => s.rpc('writeOpen', [d, n]),
+    write: (id, data) => s.rpc('write', [id], data),
+    writeClose: (id) => s.rpc('writeClose', [id]),
+    writeAbort: (id) => s.rpc('writeAbort', [id]),
+    mkdir: (d, n) => s.rpc('mkdir', [d, n]),
+    trash: (p) => s.rpc('trash', [p]),
+  };
 }
-function onRpcReply(e) {
-  const { header: h, payload } = L.decode(e.data);
-  const p = rpcWait.get(h.id);
-  if (!p) return;
-  rpcWait.delete(h.id);
-  if (h.e) p.rej(new Error(h.e));
-  else p.res(p.m === 'read' ? payload || new Uint8Array(0) : h.r);
-}
-
-const remoteFs = {
-  home: () => rpc('home'),
-  list: (d) => rpc('list', [d]),
-  stat: (p) => rpc('stat', [p]),
-  read: (p, o, n) => rpc('read', [p, o, n]),
-  writeOpen: (d, n) => rpc('writeOpen', [d, n]),
-  write: (id, data) => rpc('write', [id], data),
-  writeClose: (id) => rpc('writeClose', [id]),
-  writeAbort: (id) => rpc('writeAbort', [id]),
-  mkdir: (d, n) => rpc('mkdir', [d, n]),
-  trash: (p) => rpc('trash', [p]),
-};
 const localFs = new Proxy({}, { get: (_t, m) => async (...a) => { try { return await api.fs[m](...a); } catch (err) { throw new Error(cleanErr(err)); } } });
 
 class Pane {
@@ -494,19 +722,24 @@ class Pane {
   }
 }
 
+// The file manager always shows this computer (left) and the session currently shown (right).
 const panes = {};
+let filesFor = null;
 function setupFiles() {
+  const s = sessions.get(activeId);
+  if (!s || filesFor === s.id) return;
+  filesFor = s.id;
   for (const k of ['l', 'r']) $('#pane-' + k).innerHTML = '';
   panes.l = new Pane($('#pane-l'), localFs, t('localPane'), ` · ${info.hostname}`);
-  panes.r = new Pane($('#pane-r'), remoteFs, t('remotePane'), ` · ${remote.name}`);
+  panes.r = new Pane($('#pane-r'), s.fs, t('remotePane'), ` · ${s.name}`);
   panes.l.goHome();
   panes.r.goHome();
 }
 
-async function toggleFiles(force) {
-  const open = force ?? !session.classList.contains('files-open');
-  if (open && !filesReady) { setupFiles(); filesReady = true; }
-  session.classList.toggle('files-open', open);
+function toggleFiles(force) {
+  const open = force ?? !sessionView.classList.contains('files-open');
+  if (open) setupFiles();
+  sessionView.classList.toggle('files-open', open);
   $('#b-files').classList.toggle('active', open);
   showDock();
 }
@@ -601,53 +834,24 @@ async function dropOsFiles(fileList, pane) {
 }
 
 // files dropped straight onto the remote screen go to the remote pane's folder (home by default)
-session.addEventListener('dragover', (e) => {
-  if (session.classList.contains('files-open') || !e.dataTransfer.types.includes('Files')) return;
+sessionView.addEventListener('dragover', (e) => {
+  if (sessionView.classList.contains('files-open') || !e.dataTransfer.types.includes('Files')) return;
   e.preventDefault();
-  session.classList.add('dropping');
+  sessionView.classList.add('dropping');
 });
-session.addEventListener('dragleave', (e) => { if (!e.relatedTarget) session.classList.remove('dropping'); });
-session.addEventListener('drop', async (e) => {
-  if (session.classList.contains('files-open')) return;
+sessionView.addEventListener('dragleave', (e) => { if (!e.relatedTarget) sessionView.classList.remove('dropping'); });
+sessionView.addEventListener('drop', async (e) => {
+  if (sessionView.classList.contains('files-open')) return;
   e.preventDefault();
-  session.classList.remove('dropping');
+  sessionView.classList.remove('dropping');
   const files = [...e.dataTransfer.files];
   if (!files.length) return;
-  if (!filesReady) { setupFiles(); filesReady = true; }
-  if (!panes.r.path) await panes.r.goHome();
   toggleFiles(true);
+  if (!panes.r.path) await panes.r.goHome();
   dropOsFiles(files, panes.r);
 });
 
-// ================= recent connections
-function loadRecent() { try { return JSON.parse(localStorage.getItem('recent') || '[]'); } catch { return []; } }
-function saveRecent(addr, name) {
-  const list = [{ addr, name }, ...loadRecent().filter((r) => r.addr !== addr)].slice(0, 6);
-  try { localStorage.setItem('recent', JSON.stringify(list)); } catch { /* ignore */ }
-  renderRecent();
-}
-function renderRecent() {
-  const box = $('#recent');
-  box.innerHTML = '';
-  for (const r of loadRecent()) {
-    const c = document.createElement('div');
-    c.className = 'chip';
-    c.innerHTML = '<b></b><i></i><span class="x" title="Odebrat"><svg><use href="#i-x"/></svg></span>';
-    c.querySelector('b').textContent = r.name || r.addr;
-    c.querySelector('i').textContent = r.addr;
-    c.onclick = (e) => {
-      if (e.target.closest('.x')) {
-        localStorage.setItem('recent', JSON.stringify(loadRecent().filter((x) => x.addr !== r.addr)));
-        return renderRecent();
-      }
-      $('#c-addr').value = r.addr;
-      $('#c-code').focus();
-    };
-    box.append(c);
-  }
-}
-
-// ================= misc
+// ================= misc + start-up
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-copy]');
   if (b) { navigator.clipboard.writeText($('#' + b.dataset.copy).textContent); toast(t('copied'), 'ok'); }
@@ -660,5 +864,10 @@ document.addEventListener('click', (e) => {
   document.documentElement.lang = info.lang;
   applyI18n();
   $('#my-name').textContent = `${info.hostname} · ${PLATFORM[info.platform] || info.platform}`;
-  renderRecent();
+  $('#b-widget').classList.toggle('active', !!info.widget);
+  renderHost(await api.host.state());
+  const auto = store.get('autoconnect', true);
+  $('#autoconnect').checked = auto;
+  renderDevices();
+  if (auto) for (const d of devices.all()) if (d.token) connectSaved(d, false);
 })();

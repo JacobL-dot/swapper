@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, desktopCapturer, session, screen, dialog, shell, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, session, screen, dialog, shell, Notification, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -10,10 +10,15 @@ const I18n = require('./lib/i18n');
 
 const PORT = Number(process.env.SWAPPER_PORT) || 47800;
 const MAX_BAD_CODES = 5;
+const ICON = path.join(__dirname, 'build', 'icon.png');
 
 let win = null;
+let widget = null;
+let tray = null;
+let quitting = false;
 let wss = null;
 let peer = null;        // the one authenticated viewer socket
+let peerDevice = null;  // its device id
 let pending = false;    // an accept dialog is open
 let code = null;
 let badCodes = 0;
@@ -22,21 +27,100 @@ let currentDisplay = null;
 let lang = 'en';
 let t = I18n.make(lang);
 
-// ---------- window
+if (!app.requestSingleInstanceLock()) app.quit();
+app.on('second-instance', () => showMain());
+
+// ---------- settings (userData/settings.json)
+// trusted: viewers paired with this computer. Only a SHA-256 of their token is stored.
+let settings = { sharing: false, autostart: false, widget: true, trusted: [] };
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+function loadSettings() {
+  try { settings = { ...settings, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch { /* first run */ }
+}
+function saveSettings() {
+  try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch (err) { console.error('settings', err.message); }
+}
+const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+
+// ---------- windows
 function createWindow() {
+  // Never open taller or wider than the screen's free area, or the bottom of the remote picture ends up under the taskbar.
+  const wa = screen.getPrimaryDisplay().workAreaSize;
   win = new BrowserWindow({
-    width: 1200, height: 780, minWidth: 940, minHeight: 620,
-    backgroundColor: '#0a0b0f', title: 'Swapper', autoHideMenuBar: true,
-    icon: path.join(__dirname, 'build', 'icon.png'),
+    width: Math.min(1200, wa.width), height: Math.min(800, wa.height), minWidth: 720, minHeight: 480,
+    center: true, show: !process.argv.includes('--hidden'),
+    backgroundColor: '#111113', title: 'Swapper', autoHideMenuBar: true, icon: ICON,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
     },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // While sharing, closing the window keeps Swapper running in the tray so the computer stays reachable.
+  win.on('close', (e) => {
+    if (!quitting && wss) { e.preventDefault(); win.hide(); }
+  });
+  win.on('closed', () => { win = null; if (widget) widget.destroy(); });
 }
 
+function showMain() {
+  if (!win) return createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function createTray() {
+  tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 }));
+  tray.setToolTip('Swapper');
+  tray.on('click', showMain);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: t('open'), click: showMain },
+    { label: t('quit'), click: () => { quitting = true; app.quit(); } },
+  ]));
+}
+
+// Floating, always-on-top switcher between open sessions.
+function openWidget() {
+  if (widget) return widget.showInactive();
+  const wa = screen.getPrimaryDisplay().workArea;
+  widget = new BrowserWindow({
+    width: 232, height: 120, x: wa.x + wa.width - 248, y: wa.y + 16,
+    frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: true, show: false,
+    transparent: true, hasShadow: false, focusable: true, fullscreenable: false, minimizable: false, maximizable: false,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+  });
+  widget.setAlwaysOnTop(true, 'floating');
+  widget.setVisibleOnAllWorkspaces(true);
+  widget.loadFile(path.join(__dirname, 'renderer', 'widget.html'));
+  widget.once('ready-to-show', () => widget && widget.showInactive());
+  widget.on('closed', () => { widget = null; });
+}
+function closeWidget() { if (widget) widget.destroy(); }
+
+let lastSessions = [];
+ipcMain.on('sessions:update', (_e, list) => {
+  lastSessions = list;
+  if (list.length && settings.widget) openWidget();
+  if (!list.length) closeWidget();
+  if (widget) widget.webContents.send('sessions', list);
+});
+ipcMain.handle('widget:get', () => lastSessions);
+ipcMain.on('widget:resize', (_e, h) => { if (widget) widget.setSize(232, Math.max(60, Math.min(600, Math.round(h)))); });
+ipcMain.on('widget:pick', (_e, id) => {
+  showMain();
+  send('session:activate', id);
+});
+ipcMain.on('widget:home', () => { showMain(); send('session:activate', null); });
+ipcMain.handle('widget:set', (_e, on) => {
+  settings.widget = !!on;
+  saveSettings();
+  if (on && lastSessions.length) openWidget(); else if (!on) closeWidget();
+  return settings.widget;
+});
+
 app.whenReady().then(() => {
+  loadSettings();
   lang = I18n.pick([...(app.getPreferredSystemLanguages ? app.getPreferredSystemLanguages() : []), app.getLocale()]);
   t = I18n.make(lang);
   // getDisplayMedia() in the renderer is answered with the chosen screen, no picker.
@@ -48,8 +132,11 @@ app.whenReady().then(() => {
     cb({ video: src });
   });
   createWindow();
+  createTray();
 });
-app.on('window-all-closed', () => app.quit());
+app.on('before-quit', () => { quitting = true; });
+app.on('window-all-closed', () => { if (!wss) app.quit(); });
+app.on('activate', showMain);
 
 const send = (ch, data) => win && !win.isDestroyed() && win.webContents.send(ch, data);
 
@@ -70,29 +157,53 @@ function addresses() {
 }
 
 function hostInfo() {
-  return { code, port: PORT, addresses: addresses(), connected: !!peer };
+  return {
+    code, port: PORT, addresses: addresses(), connected: !!peer, running: !!wss,
+    autostart: settings.autostart,
+    trusted: settings.trusted.map(({ id, name, added, lastSeen }) => ({ id, name, added, lastSeen })),
+  };
 }
 
-ipcMain.handle('host:start', () => new Promise((resolve) => {
-  if (wss) return resolve(hostInfo());
-  newCode();
-  const server = new WebSocketServer({ port: PORT, maxPayload: 1 << 20 });
-  server.once('listening', () => { wss = server; resolve(hostInfo()); });
-  server.once('error', (err) => {
-    resolve({ error: err.code === 'EADDRINUSE' ? t('portInUse', { port: PORT }) : err.message });
+function startHost() {
+  return new Promise((resolve) => {
+    if (wss) return resolve(hostInfo());
+    newCode();
+    const server = new WebSocketServer({ port: PORT, maxPayload: 1 << 20, perMessageDeflate: false });
+    server.once('listening', () => { wss = server; resolve(hostInfo()); });
+    server.once('error', (err) => {
+      resolve({ error: err.code === 'EADDRINUSE' ? t('portInUse', { port: PORT }) : err.message });
+    });
+    server.on('connection', onConnection);
   });
-  server.on('connection', onConnection);
-}));
+}
 
+ipcMain.handle('host:state', () => ({ ...hostInfo(), wanted: settings.sharing }));
+ipcMain.handle('host:start', async () => {
+  const r = await startHost();
+  if (!r.error) { settings.sharing = true; saveSettings(); }
+  return r;
+});
 ipcMain.handle('host:stop', () => {
   if (peer) peer.close();
   if (wss) wss.close();
   wss = null; peer = null; code = null;
+  settings.sharing = false;
+  saveSettings();
   abortAllWrites();
 });
-
 ipcMain.handle('host:regen', () => { newCode(); return hostInfo(); });
 ipcMain.handle('host:kick', () => { if (peer) peer.close(); });
+ipcMain.handle('host:forget', (_e, id) => {
+  settings.trusted = settings.trusted.filter((d) => d.id !== id);
+  saveSettings();
+  return hostInfo();
+});
+ipcMain.handle('host:autostart', (_e, on) => {
+  settings.autostart = !!on;
+  saveSettings();
+  try { app.setLoginItemSettings({ openAtLogin: !!on, args: ['--hidden'] }); } catch { /* unsupported on some Linux desktops */ }
+  return hostInfo();
+});
 ipcMain.on('host:signal', (_e, data) => { if (peer) peer.send(JSON.stringify({ t: 'signal', data })); });
 
 ipcMain.handle('host:displays', () => ({
@@ -103,9 +214,23 @@ ipcMain.handle('host:set-display', (_e, i) => { displayIndex = Number(i) || 0; }
 
 function onConnection(ws, req) {
   const ip = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  ws._socket.setNoDelay(true);
   let authed = false;
   const fail = (key) => { ws.send(JSON.stringify({ t: 'error', key })); ws.close(); }; // viewer translates the key
   const timer = setTimeout(() => { if (!authed) ws.close(); }, 90000);
+
+  const accept = (name, deviceId, token) => {
+    authed = true;
+    clearTimeout(timer);
+    peer = ws;
+    peerDevice = deviceId;
+    const dev = settings.trusted.find((d) => d.id === deviceId);
+    if (dev) { dev.lastSeen = Date.now(); dev.name = name; saveSettings(); }
+    ws.send(JSON.stringify({ t: 'welcome', name: os.hostname(), platform: process.platform, token }));
+    send('host:peer', { state: 'connected', ip, name });
+    send('host:info', hostInfo());
+    if (Notification.isSupported()) new Notification({ title: 'Swapper', body: t('notifyControl', { name }), silent: true }).show();
+  };
 
   ws.on('message', async (raw) => {
     let m;
@@ -113,28 +238,41 @@ function onConnection(ws, req) {
 
     if (!authed) {
       if (m.t !== 'hello') return ws.close();
+      const name = String(m.name || t('unknownComputer')).slice(0, 64);
+      const deviceId = String(m.deviceId || '').slice(0, 64);
+
+      // Paired device: token proves it was approved before, no code and no dialog.
+      if (m.token) {
+        const dev = deviceId && settings.trusted.find((d) => d.id === deviceId);
+        const ok = dev && crypto.timingSafeEqual(Buffer.from(dev.tokenHash, 'hex'), Buffer.from(sha(m.token), 'hex'));
+        if (!ok) return fail('tokenInvalid');
+        if (peer && peerDevice === deviceId) peer.close(); // the same viewer reconnecting replaces its stale socket
+        else if (peer || pending) return fail('alreadyControlled');
+        return accept(name, deviceId);
+      }
+
       if (peer || pending) return fail('alreadyControlled');
       if (String(m.code || '').replace(/\D/g, '') !== code) {
         if (++badCodes >= MAX_BAD_CODES) { newCode(); send('host:info', hostInfo()); }
         return fail('wrongCode');
       }
       pending = true;
-      const name = String(m.name || t('unknownComputer')).slice(0, 64);
-      win.show(); win.focus();
-      const { response } = await dialog.showMessageBox(win, {
+      if (win) { win.show(); win.focus(); }
+      const { response, checkboxChecked } = await dialog.showMessageBox(win, {
         type: 'question', buttons: [t('allow'), t('deny')], defaultId: 0, cancelId: 1,
-        title: 'Swapper', message: t('allowTitle', { name }),
-        detail: t('allowDetail', { ip }),
+        title: 'Swapper', message: t('allowTitle', { name }), detail: t('allowDetail', { ip }),
+        checkboxLabel: t('rememberDevice'), checkboxChecked: true,
       });
       pending = false;
       if (response !== 0 || ws.readyState !== ws.OPEN) return fail('rejected');
-      authed = true;
-      clearTimeout(timer);
-      peer = ws;
-      ws.send(JSON.stringify({ t: 'welcome', name: os.hostname(), platform: process.platform }));
-      send('host:peer', { state: 'connected', ip, name });
-      if (Notification.isSupported()) new Notification({ title: 'Swapper', body: t('notifyControl', { name }) }).show();
-      return;
+      let token;
+      if (checkboxChecked && deviceId) {
+        token = crypto.randomBytes(32).toString('hex');
+        settings.trusted = settings.trusted.filter((d) => d.id !== deviceId);
+        settings.trusted.push({ id: deviceId, name, tokenHash: sha(token), added: Date.now(), lastSeen: Date.now() });
+        saveSettings();
+      }
+      return accept(name, deviceId, token);
     }
     if (m.t === 'signal') send('host:signal-in', m.data);
   });
@@ -149,6 +287,9 @@ function onConnection(ws, req) {
   });
   ws.on('error', () => {});
 }
+
+// Sharing that was on last time comes back on by itself (e.g. after a restart with autostart).
+app.whenReady().then(() => { if (settings.sharing) startHost().then((r) => send('host:info', r)); });
 
 // ---------- input injection (messages come from the viewer through the host renderer)
 let nut = null;
@@ -300,5 +441,7 @@ ipcMain.handle('fs', (_e, method, ...args) => {
   return FS[method](...args);
 });
 
-ipcMain.handle('app:info', () => ({ hostname: os.hostname(), platform: process.platform, port: PORT, lang, version: app.getVersion() }));
+ipcMain.handle('app:info', () => ({
+  hostname: os.hostname(), platform: process.platform, port: PORT, lang, version: app.getVersion(), widget: settings.widget,
+}));
 ipcMain.handle('app:fullscreen', () => { win.setFullScreen(!win.isFullScreen()); return win.isFullScreen(); });
