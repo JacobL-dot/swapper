@@ -24,6 +24,8 @@
       <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
       <symbol id="i-files" viewBox="0 0 24 24"><path d="M4 7a2 2 0 0 1 2-2h3l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
       <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" fill="var(--star-fill, none)" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
       <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
       <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
       <symbol id="i-widget" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="13" y="7" width="5" height="10" rx="1.2" fill="currentColor"/></symbol>
@@ -106,6 +108,10 @@
             <button class="btn primary" id="c-go" type="submit"><span data-i18n="connect"></span></button>
             <p class="form-msg" id="c-msg"></p>
           </form>
+          <div class="sub" id="lan-box">
+            <div class="label row"><span data-i18n="onNetwork"></span><button class="icon-btn" id="lan-refresh" data-i18n-title="refresh"><svg><use href="#i-refresh"/></svg></button></div>
+            <div class="list" id="lan"></div>
+          </div>
           <div class="sub" id="devices-box" hidden>
             <div class="label" data-i18n="devices"></div>
             <div class="list" id="devices"></div>
@@ -121,7 +127,7 @@
   <!-- ================= SESSION ================= -->
   <section id="session">
     <div id="stage">
-      <div id="stage-wait"><div class="spinner"></div><span data-i18n="waitingVideo"></span></div>
+      <div id="stage-wait"><div class="spinner"></div><span data-i18n="waitingVideo"></span><small id="stage-why"></small></div>
       <div id="drop-hint" data-i18n="dropHint"></div>
     </div>
 

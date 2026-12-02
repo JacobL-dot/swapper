@@ -94,7 +94,11 @@ api.host.onPeer(async (p) => {
   if (p.state === 'connected') {
     hostCard.dataset.state = 'connected';
     $('#host-status').textContent = t('connectedTo', p);
-    try { await startHostSession(); } catch (err) { toast(t('captureFailed', { msg: err.message }), 'err'); api.host.kick(); }
+    try { await startHostSession(); } catch (err) {
+      toast(t('captureFailed', { msg: err.message }), 'err');
+      api.host.signal({ status: 'captureFailed', msg: err.message });
+      setTimeout(() => api.host.kick(), 500);
+    }
   } else {
     stopHostSession();
     if (hostCard.dataset.state !== 'off') hostCard.dataset.state = 'waiting';
@@ -114,7 +118,12 @@ async function captureScreen() {
   const video = { frameRate: { ideal: hostFps, max: hostFps } };
   let s;
   // System audio comes along on Windows and macOS; Linux (or a refused permission) falls back to picture only.
-  try { s = await navigator.mediaDevices.getDisplayMedia({ video, audio: info.platform !== 'linux' }); } catch { s = await navigator.mediaDevices.getDisplayMedia({ video, audio: false }); }
+  const withAudio = navigator.mediaDevices.getDisplayMedia({ video, audio: info.platform !== 'linux' });
+  // a stuck audio capture must not hold up the picture
+  try { s = await Promise.race([withAudio, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000))]); } catch {
+    withAudio.then((x) => x.getTracks().forEach((tr) => tr.stop()), () => {});
+    s = await navigator.mediaDevices.getDisplayMedia({ video, audio: false });
+  }
   s.getVideoTracks()[0].contentHint = 'detail'; // keep text sharp
   return s;
 }
@@ -228,9 +237,9 @@ let activeId = null;
 let sessionSeq = 0;
 const deviceId = store.get('deviceId', null) || (() => { const id = crypto.randomUUID(); store.set('deviceId', id); return id; })();
 
-// saved computers: { addr, name, platform, token }
+// saved computers: { addr, name, platform, token, fav, label }; favourites first
 const devices = {
-  all: () => store.get('devices', []),
+  all: () => { const l = store.get('devices', []); return [...l.filter((d) => d.fav), ...l.filter((d) => !d.fav)]; },
   save(d) { store.set('devices', [{ ...this.find(d.addr), ...d }, ...this.all().filter((x) => x.addr !== d.addr)]); changed(); },
   find: (addr) => store.get('devices', []).find((x) => x.addr === addr),
   remove(addr) { store.set('devices', this.all().filter((x) => x.addr !== addr)); changed(); },
@@ -273,7 +282,7 @@ class Session {
         if (m.t === 'welcome') {
           settled = welcomed = true;
           clearTimeout(timer);
-          this.name = m.name;
+          this.name = (devices.find(this.addr) || {}).label || m.name;
           this.platform = m.platform;
           this.retries = 0;
           devices.save({ addr: this.addr, name: m.name, platform: m.platform, ...(m.token ? { token: m.token } : {}) });
@@ -289,6 +298,7 @@ class Session {
               await this.pc.setLocalDescription(await this.pc.createAnswer());
               ws.send(JSON.stringify({ t: 'signal', data: { sdp: this.pc.localDescription.toJSON() } }));
             } else if (d.candidate) await this.pc.addIceCandidate(d.candidate);
+            else if (d.status) { this.why = t(d.status, { msg: d.msg || '' }); showWhy(); }
           } catch (err) { console.warn('signal', err); }
         }
       };
@@ -298,6 +308,19 @@ class Session {
   startPeer() {
     if (this.pc) this.pc.close();
     const pc = (this.pc = new RTCPeerConnection());
+    this.why = '';
+    // tell the user why the picture is missing instead of spinning forever
+    pc.oniceconnectionstatechange = () => {
+      if (pc !== this.pc) return;
+      if (pc.iceConnectionState === 'failed') this.why = t('iceFailed');
+      showWhy();
+    };
+    clearTimeout(this.whyTimer);
+    this.whyTimer = setTimeout(() => {
+      if (pc !== this.pc || this.state === 'live' || this.why) return;
+      this.why = pc.remoteDescription ? t('noVideo', { ice: pc.iceConnectionState }) : t('noOffer');
+      showWhy();
+    }, 12000);
     pc.ontrack = (e) => {
       // Play frames as soon as they arrive instead of buffering for smoothness.
       try { e.receiver.jitterBufferTarget = 0; } catch { /* older engines */ }
@@ -438,6 +461,7 @@ function activate(id) {
     renderDisplays();
     $('#r-quality').value = String(s.quality());
     $('#r-fps').value = String(s.fps());
+    showWhy();
     showDock();
     s.video.focus();
   } else {
@@ -481,7 +505,7 @@ function changed() {
   const open = [...sessions.values()];
   api.sessions.update([
     ...open.map((s) => ({ id: s.id, name: s.name, sub: s.state === 'live' ? PLATFORM[s.platform] || '' : t(s.state === 'reconnecting' ? 'reconnecting' : 'connecting'), state: s.state, active: s.id === activeId, rtt: s.rtt })),
-    ...devices.all().filter((d) => !open.some((s) => s.addr === d.addr)).map((d) => ({ id: 'dev:' + d.addr, name: d.name || d.addr, sub: d.token ? t('connect') : t('needsCode'), state: 'saved' })),
+    ...devices.all().filter((d) => !open.some((s) => s.addr === d.addr)).map((d) => ({ id: 'dev:' + d.addr, name: devName(d), sub: d.token ? t('connect') : t('needsCode'), state: 'saved' })),
   ]);
 }
 
@@ -534,6 +558,13 @@ async function connectSaved(dev, show = true) {
   }
 }
 
+const devName = (d) => d.label || d.name || d.addr;
+function renameDevice(d, label) {
+  devices.save({ addr: d.addr, label: label || null });
+  for (const s of sessions.values()) if (s.addr === d.addr) s.name = label || d.name || d.addr;
+  changed();
+}
+
 function renderDevices() {
   const list = devices.all();
   $('#devices-box').hidden = !list.length;
@@ -542,15 +573,27 @@ function renderDevices() {
   for (const d of list) {
     const s = [...sessions.values()].find((x) => x.addr === d.addr);
     const row = document.createElement('div');
-    row.className = 'item' + (s ? (s.state === 'live' ? ' on' : ' busy') : '');
+    row.className = 'item dev' + (s ? (s.state === 'live' ? ' on' : ' busy') : '');
     row.innerHTML = `<span class="status-dot"></span><span class="nm"><span></span><small></small></span>
-      <button class="btn small"></button><button class="icon-btn" title="${t('forget')}"><svg><use href="#i-x"/></svg></button>`;
-    row.querySelector('.nm span').textContent = d.name || d.addr;
+      <button class="icon-btn star${d.fav ? ' fav' : ''}" title="${t('favorite')}"><svg><use href="#i-star"/></svg></button>
+      <button class="icon-btn edit" title="${t('rename')}"><svg><use href="#i-edit"/></svg></button>
+      <button class="btn small"></button><button class="icon-btn forget" title="${t('forget')}"><svg><use href="#i-x"/></svg></button>`;
+    row.querySelector('.nm span').textContent = devName(d);
+    row.querySelector('.star').onclick = () => devices.save({ addr: d.addr, fav: !d.fav });
+    row.querySelector('.edit').onclick = () => {
+      const nm = row.querySelector('.nm span');
+      const inp = Object.assign(document.createElement('input'), { value: devName(d), maxLength: 40 });
+      nm.replaceWith(inp); inp.focus(); inp.select();
+      let done = false;
+      const finish = (save) => { if (done) return; done = true; if (save) renameDevice(d, inp.value.trim()); else renderDevices(); };
+      inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); };
+      inp.onblur = () => finish(true);
+    };
     row.querySelector('.nm small').textContent = `${d.addr}${d.platform ? ' · ' + (PLATFORM[d.platform] || d.platform) : ''}`;
     const go = row.querySelector('.btn');
     go.textContent = s ? t('switchTo') : t('connect');
     go.onclick = () => (s ? activate(s.id) : connectSaved(d));
-    row.querySelector('.icon-btn').onclick = () => devices.remove(d.addr);
+    row.querySelector('.forget').onclick = () => devices.remove(d.addr);
     box.append(row);
   }
 }
@@ -645,6 +688,8 @@ async function pasteTo(s) {
   return false;
 }
 api.host.onClip((text) => { if (hostCtl && hostCtl.readyState === 'open') hostCtl.send(JSON.stringify({ t: 'clip', text })); });
+
+function showWhy() { const s = sessions.get(activeId); $('#stage-why').textContent = (s && s.why) || ''; }
 
 // ================= FILES
 function remoteFsFor(s) {
@@ -905,6 +950,35 @@ sessionView.addEventListener('drop', async (e) => {
   dropOsFiles(files, panes.r);
 });
 
+// ================= computers on the local network
+async function scanLan() {
+  const btn = $('#lan-refresh');
+  btn.classList.add('spin');
+  let found = [];
+  try { found = await api.discover(); } catch { /* no network */ }
+  btn.classList.remove('spin');
+  const box = $('#lan');
+  box.innerHTML = '';
+  if (!found.length) { box.append(Object.assign(document.createElement('div'), { className: 'empty', textContent: t('noneFound') })); return; }
+  for (const f of found) {
+    const saved = devices.find(f.addr);
+    const s = [...sessions.values()].find((x) => x.addr === f.addr);
+    const row = document.createElement('div');
+    row.className = 'item dev' + (s && s.state === 'live' ? ' on' : '');
+    row.innerHTML = `<span class="status-dot"></span><span class="nm"><span></span><small></small></span>
+      <button class="icon-btn star${saved && saved.fav ? ' fav' : ''}" title="${t('favorite')}"><svg><use href="#i-star"/></svg></button><span></span>
+      <button class="btn small"></button><span></span>`;
+    row.querySelector('.nm span').textContent = saved ? devName(saved) : f.name;
+    row.querySelector('.nm small').textContent = `${f.addr} · ${PLATFORM[f.platform] || f.platform}`;
+    row.querySelector('.star').onclick = () => { const d = devices.find(f.addr); devices.save({ ...f, fav: !(d && d.fav) }); scanLan(); };
+    const go = row.querySelector('.btn');
+    go.textContent = s ? t('switchTo') : t('connect');
+    go.onclick = () => (s ? activate(s.id) : saved && saved.token ? connectSaved(saved) : ($('#c-addr').value = f.addr, $('#c-code').focus()));
+    box.append(row);
+  }
+}
+$('#lan-refresh').onclick = scanLan;
+
 // ================= updates
 // Button shows the version; click checks, and when a newer one exists it installs it.
 let updateState = null, updating = false;
@@ -937,6 +1011,7 @@ document.addEventListener('click', (e) => {
 
 (async () => {
   info = await api.info();
+  setTimeout(scanLan, 1500);
   renderUpdate({ current: info.version, update: null });
   locale = info.lang;
   t = SwapperI18n.make(info.lang);

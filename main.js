@@ -196,7 +196,10 @@ app.whenReady().then(() => {
     const src = sources[displayIndex] || sources[0];
     const displays = screen.getAllDisplays();
     currentDisplay = displays.find((d) => String(d.id) === src.display_id) || displays[displayIndex] || screen.getPrimaryDisplay();
-    cb(req.audioRequested && process.platform !== 'linux' ? { video: src, audio: 'loopback' } : { video: src });
+    if (req.audioRequested && process.platform !== 'linux') {
+      try { return cb({ video: src, audio: 'loopback' }); } catch (err) { console.error('loopback audio', err.message); }
+    }
+    cb({ video: src });
   });
   createWindow();
   createTray();
@@ -248,12 +251,58 @@ function ensureFirewall() {
   });
 }
 
+// ---------- finding Swappers on the local network: viewers broadcast a question on UDP, sharing computers answer
+const DISCO_PORT = 47809;
+const INSTANCE = crypto.randomBytes(8).toString('hex'); // so a computer does not list itself
+const dgram = require('dgram');
+let beacon = null;
+function startBeacon() {
+  if (beacon) return;
+  beacon = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+  beacon.on('error', (err) => { console.error('discovery', err.message); stopBeacon(); });
+  beacon.on('message', (msg, r) => {
+    if (msg.toString() !== 'SWAPPER?' || !wss) return;
+    beacon.send(JSON.stringify({ t: 'swapper', id: INSTANCE, name: os.hostname(), platform: process.platform, port: PORT }), r.port, r.address);
+  });
+  beacon.bind(DISCO_PORT);
+}
+function stopBeacon() { if (beacon) { try { beacon.close(); } catch { /* closed */ } beacon = null; } }
+function broadcastAddrs() {
+  const out = new Set(['255.255.255.255']);
+  for (const list of Object.values(os.networkInterfaces())) for (const a of list || []) {
+    if (a.family !== 'IPv4' || a.internal) continue;
+    const ip = a.address.split('.').map(Number), mask = a.netmask.split('.').map(Number);
+    out.add(ip.map((b, i) => (b & mask[i]) | (~mask[i] & 255)).join('.'));
+  }
+  if (process.env.SWAPPER_DISCOVER_LOOPBACK) out.add('127.255.255.255'); // tests on one machine
+  return [...out];
+}
+ipcMain.handle('discover', () => new Promise((resolve) => {
+  const found = new Map();
+  const sock = dgram.createSocket('udp4');
+  sock.on('error', () => {});
+  sock.on('message', (msg, r) => {
+    try {
+      const m = JSON.parse(msg);
+      if (m.t !== 'swapper' || m.id === INSTANCE) return;
+      const addr = m.port === 47800 ? r.address : `${r.address}:${m.port}`;
+      if (!found.has(m.id)) found.set(m.id, { addr, name: String(m.name).slice(0, 64), platform: m.platform });
+    } catch { /* not ours */ }
+  });
+  sock.bind(0, () => {
+    sock.setBroadcast(true);
+    const ask = () => { for (const a of broadcastAddrs()) sock.send('SWAPPER?', DISCO_PORT, a, () => {}); };
+    ask(); setTimeout(ask, 400);
+  });
+  setTimeout(() => { try { sock.close(); } catch { /* closed */ } resolve([...found.values()]); }, 1500);
+}));
+
 function startHost() {
   return new Promise((resolve) => {
     if (wss) return resolve(hostInfo());
     newCode();
     const server = new WebSocketServer({ port: PORT, maxPayload: 1 << 20, perMessageDeflate: false });
-    server.once('listening', () => { wss = server; resolve(hostInfo()); ensureFirewall(); });
+    server.once('listening', () => { wss = server; resolve(hostInfo()); ensureFirewall(); startBeacon(); });
     server.once('error', (err) => {
       resolve({ error: err.code === 'EADDRINUSE' ? t('portInUse', { port: PORT }) : err.message });
     });
@@ -271,6 +320,7 @@ ipcMain.handle('host:stop', () => {
   if (peer) peer.close();
   if (wss) wss.close();
   wss = null; peer = null; code = null;
+  stopBeacon();
   settings.sharing = false;
   saveSettings();
   abortAllWrites();

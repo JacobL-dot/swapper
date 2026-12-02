@@ -253,3 +253,14 @@ body[data-view="session"] #home { display: none; }
 .top-right { display: flex; align-items: center; gap: 12px; }
 #b-update { color: var(--muted); font-variant-numeric: tabular-nums; }
 #b-update.available { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+#stage-why { max-width: 460px; text-align: center; font-size: 12px; opacity: .8; }
+
+.label.row { display: flex; align-items: center; justify-content: space-between; }
+.label.row .icon-btn { width: 24px; height: 24px; }
+.label.row .icon-btn svg { width: 13px; height: 13px; }
+.label.row .icon-btn.spin svg { animation: spin 0.8s linear infinite; }
+.item.dev { grid-template-columns: 10px 1fr auto auto auto auto; }
+.item .icon-btn.fav { color: #f5a623; --star-fill: #f5a623; }
+.item .nm input { font: inherit; width: 100%; border: 1px solid var(--accent); border-radius: 5px; padding: 1px 5px; background: var(--surface); color: var(--text); outline: none; }
+.empty { color: var(--muted); font-size: 12.5px; padding: 6px 2px; }
