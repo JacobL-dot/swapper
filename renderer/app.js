@@ -11,6 +11,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const CHUNK = 128 * 1024; // fits the WebRTC data-channel message limit (256 kB) with room for the header
 // Default cap on the encoded width: 4K frames cost too much encode time. The viewer can pick another (0 = original).
 let hostMaxWidth = 2560;
+let hostFps = 60;
 let info = { hostname: '', platform: '', port: 47800 };
 
 // ================= small UI helpers
@@ -110,14 +111,17 @@ api.host.onSignal(async (d) => {
 });
 
 async function captureScreen() {
-  const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 60, max: 60 } }, audio: false });
+  const video = { frameRate: { ideal: hostFps, max: hostFps } };
+  let s;
+  // System audio comes along on Windows and macOS; Linux (or a refused permission) falls back to picture only.
+  try { s = await navigator.mediaDevices.getDisplayMedia({ video, audio: info.platform !== 'linux' }); } catch { s = await navigator.mediaDevices.getDisplayMedia({ video, audio: false }); }
   s.getVideoTracks()[0].contentHint = 'detail'; // keep text sharp
   return s;
 }
 
 function encodingFor(track) {
   const w = track.getSettings().width || 0;
-  return { maxBitrate: 25_000_000, maxFramerate: 60, scaleResolutionDownBy: hostMaxWidth && w > hostMaxWidth ? w / hostMaxWidth : 1 };
+  return { maxBitrate: 25_000_000, maxFramerate: hostFps, scaleResolutionDownBy: hostMaxWidth && w > hostMaxWidth ? w / hostMaxWidth : 1 };
 }
 
 // H.264 is hardware-encoded on most Windows and Mac machines, which cuts encode time a lot.
@@ -132,11 +136,14 @@ function preferCodecs(transceiver, h264 = true) {
 async function startHostSession() {
   stopHostSession();
   hostMaxWidth = 2560;
+  hostFps = 60;
   hostStream = await captureScreen();
   const track = hostStream.getVideoTracks()[0];
   const pc = (hostPc = new RTCPeerConnection());
   const tr = pc.addTransceiver(track, { direction: 'sendonly', streams: [hostStream], sendEncodings: [encodingFor(track)] });
   hostSender = tr.sender;
+  const audio = hostStream.getAudioTracks()[0];
+  if (audio) pc.addTransceiver(audio, { direction: 'sendonly', streams: [hostStream] });
   preferCodecs(tr);
   try {
     const p = hostSender.getParameters();
@@ -152,11 +159,15 @@ async function startHostSession() {
 
   const sendDisplays = async () => hostCtl.readyState === 'open' && hostCtl.send(JSON.stringify({ t: 'displays', ...(await api.host.displays()) }));
   hostCtl.onopen = sendDisplays;
+  pc.onconnectionstatechange = () => api.host.clipWatch(pc.connectionState === 'connected');
   hostCtl.onmessage = async (e) => {
     const m = JSON.parse(e.data);
-    if (m.t === 'pause' || m.t === 'resume') { if (hostSender.track) hostSender.track.enabled = m.t === 'resume'; return; }
+    if (m.t === 'pause' || m.t === 'resume') { hostStream.getTracks().forEach((x) => { x.enabled = m.t === 'resume'; }); return; }
     if (m.t === 'quality') {
       hostMaxWidth = Math.max(0, Number(m.maxWidth) || 0);
+      hostFps = Math.min(300, Math.max(15, Number(m.fps) || 60));
+      // Capture can't go past the monitor's refresh rate; asking for more is harmless.
+      try { await hostSender.track.applyConstraints({ frameRate: { ideal: hostFps, max: hostFps } }); } catch { /* keep current rate */ }
       try { const p = hostSender.getParameters(); Object.assign(p.encodings[0], encodingFor(hostSender.track)); await hostSender.setParameters(p); } catch { /* ignore */ }
       return;
     }
@@ -166,8 +177,9 @@ async function startHostSession() {
     const nt = s.getVideoTracks()[0];
     await hostSender.replaceTrack(nt);
     try { const p = hostSender.getParameters(); Object.assign(p.encodings[0], encodingFor(nt)); await hostSender.setParameters(p); } catch { /* ignore */ }
-    hostStream.getTracks().forEach((x) => x.stop());
-    hostStream = s;
+    s.getAudioTracks().forEach((x) => x.stop());
+    hostStream.getVideoTracks().forEach((x) => { x.stop(); hostStream.removeTrack(x); });
+    hostStream.addTrack(nt);
     sendDisplays();
   };
 
@@ -237,7 +249,7 @@ class Session {
     this.rpcWait = new Map();
     this.closed = false;
     this.retries = 0;
-    this.video = Object.assign(document.createElement('video'), { autoplay: true, playsInline: true, muted: true, tabIndex: 0, className: 'remote' });
+    this.video = Object.assign(document.createElement('video'), { autoplay: true, playsInline: true, muted: false, tabIndex: 0, className: 'remote' });
     $('#stage').prepend(this.video);
     attachInput(this);
     this.fs = remoteFsFor(this);
@@ -299,11 +311,12 @@ class Session {
         this.ctl = ch;
         ch.onopen = () => {
           this.sendCtl({ t: this.id === activeId ? 'resume' : 'pause' });
-          this.sendCtl({ t: 'quality', maxWidth: this.quality() });
+          this.sendCtl({ t: 'quality', maxWidth: this.quality(), fps: this.fps() });
         };
         ch.onmessage = (ev) => {
           const m = JSON.parse(ev.data);
           if (m.t === 'displays') { this.displays = m; if (this.id === activeId) renderDisplays(); }
+          if (m.t === 'clip' && typeof m.text === 'string') api.clip.write(m.text); // copied on the remote computer
         };
       } else if (ch.label === 'mv') {
         this.mv = ch;
@@ -340,6 +353,7 @@ class Session {
   }
 
   quality() { const d = devices.find(this.addr); return d && d.quality != null ? d.quality : 2560; }
+  fps() { const d = devices.find(this.addr); return (d && d.fps) || 60; }
 
   sendCtl(m) { if (this.ctl && this.ctl.readyState === 'open') this.ctl.send(JSON.stringify(m)); }
   sendMove(m) { const ch = this.mv && this.mv.readyState === 'open' ? this.mv : null; if (ch) ch.send(JSON.stringify(m)); else this.sendCtl(m); }
@@ -415,6 +429,7 @@ function activate(id) {
   activeId = s ? s.id : null;
   for (const x of sessions.values()) {
     x.video.classList.toggle('active', x === s);
+    x.video.muted = x !== s;
     x.sendCtl({ t: x === s ? 'resume' : 'pause' }); // hidden sessions stop sending video, but stay connected
   }
   if (s) {
@@ -422,6 +437,7 @@ function activate(id) {
     if (sessionView.classList.contains('files-open')) setupFiles();
     renderDisplays();
     $('#r-quality').value = String(s.quality());
+    $('#r-fps').value = String(s.fps());
     showDock();
     s.video.focus();
   } else {
@@ -475,11 +491,11 @@ $('#b-widget').onclick = async () => {
   info.widget = await api.widget.set(!info.widget);
   $('#b-widget').classList.toggle('active', info.widget);
 };
-$('#r-quality').onchange = (e) => {
+$('#r-quality').onchange = $('#r-fps').onchange = () => {
   const s = sessions.get(activeId);
   if (!s) return;
-  devices.save({ addr: s.addr, quality: Number(e.target.value) });
-  s.sendCtl({ t: 'quality', maxWidth: Number(e.target.value) });
+  devices.save({ addr: s.addr, quality: Number($('#r-quality').value), fps: Number($('#r-fps').value) });
+  s.sendCtl({ t: 'quality', maxWidth: s.quality(), fps: s.fps() });
 };
 $('#r-display').onchange = (e) => { const s = sessions.get(activeId); if (s) s.sendCtl({ t: 'display', index: Number(e.target.value) }); };
 
@@ -582,6 +598,11 @@ window.addEventListener('keydown', (e) => {
   e.preventDefault();
   metaAlone = /^(Meta|OS)/.test(e.code);
   const ev = keyEvent(e);
+  if (e.code === 'KeyV' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.repeat) {
+    const c = L.classifyKey(ev);
+    pasting = pasteTo(s).then((handled) => { if (!handled && c) s.sendCtl({ t: 'key', key: c.key, down: true, mods: L.modifiers(ev) }); return handled; });
+    return;
+  }
   const c = L.classifyKey(ev);
   if (!c) return;
   if (c.type === 'text') s.sendCtl({ t: 'text', text: c.text });
@@ -594,8 +615,30 @@ window.addEventListener('keyup', (e) => {
   if (/^(Meta|OS)/.test(e.code) && metaAlone) return s.sendCtl({ t: 'tap', key: 'command' });
   const ev = keyEvent(e);
   const c = L.classifyKey(ev);
-  if (c && c.type === 'key') s.sendCtl({ t: 'key', key: c.key, down: false, mods: L.modifiers(ev) });
+  if (!c || c.type !== 'key') return;
+  const up = () => s.sendCtl({ t: 'key', key: c.key, down: false, mods: L.modifiers(ev) });
+  if (e.code === 'KeyV' && pasting) pasting.then((handled) => { if (!handled) up(); });
+  else up();
 });
+
+// Local files on the clipboard are copied into the remote folder; text is put on the remote clipboard so its own Ctrl+V pastes it.
+let pasting = null;
+async function pasteTo(s) {
+  const clip = await api.clip.read().catch(() => ({}));
+  if (clip.files && clip.files.length) {
+    const items = [];
+    for (const p of clip.files) { try { items.push(await localFs.stat(p)); } catch { /* gone since copying */ } }
+    if (items.length) {
+      toggleFiles(true);
+      if (!panes.r.path) await panes.r.goHome();
+      transfer({ fs: localFs, selected: () => items }, panes.r, 'copy', items);
+      return true;
+    }
+  }
+  if (clip.text) s.sendCtl({ t: 'clip', text: clip.text });
+  return false;
+}
+api.host.onClip((text) => { if (hostCtl && hostCtl.readyState === 'open') hostCtl.send(JSON.stringify({ t: 'clip', text })); });
 
 // ================= FILES
 function remoteFsFor(s) {
@@ -636,6 +679,9 @@ class Pane {
       if (e.key === 'Delete') this.trash();
       if (e.key === 'Backspace' && this.parent !== null) this.open(this.parent);
       if (e.key === 'a' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); this.entries.forEach((x) => this.sel.add(x.path)); this.render(); }
+      // Ctrl+C / Ctrl+X in one pane, Ctrl+V in the other
+      if ((e.ctrlKey || e.metaKey) && /^[cx]$/i.test(e.key) && this.selected().length) { paneClip = { pane: this, items: this.selected(), mode: /x/i.test(e.key) ? 'move' : 'copy' }; toast(t('copied'), 'ok'); }
+      if ((e.ctrlKey || e.metaKey) && /^v$/i.test(e.key) && paneClip && paneClip.pane !== this) { transfer(paneClip.pane, this, paneClip.mode, paneClip.items); if (paneClip.mode === 'move') paneClip = null; }
     });
     // drag & drop: rows between panes, files from the OS onto a pane
     el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('drop-target'); });
@@ -753,6 +799,8 @@ document.querySelector('.files-actions').addEventListener('click', (e) => {
   const [src, dst] = b.dataset.dir === 'lr' ? [panes.l, panes.r] : [panes.r, panes.l];
   transfer(src, dst, b.dataset.xfer);
 });
+
+let paneClip = null;
 
 // ---- transfer queue (one at a time keeps the channel simple and fast enough)
 let queue = Promise.resolve();

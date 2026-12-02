@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, desktopCapturer, session, screen, dialog, shell, Notification, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, session, screen, dialog, shell, Notification, Tray, Menu, nativeImage, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -52,7 +52,7 @@ function createWindow() {
     backgroundColor: '#111113', title: 'Swapper', autoHideMenuBar: true, icon: ICON,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
+      contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required',
     },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
@@ -119,17 +119,20 @@ ipcMain.handle('widget:set', (_e, on) => {
   return settings.widget;
 });
 
+// System-audio capture on macOS 13+ is behind these Chromium features.
+if (process.platform === 'darwin') app.commandLine.appendSwitch('enable-features', 'MacLoopbackAudioForScreenShare,MacCatapSystemAudioLoopbackCapture');
+
 app.whenReady().then(() => {
   loadSettings();
   lang = I18n.pick([...(app.getPreferredSystemLanguages ? app.getPreferredSystemLanguages() : []), app.getLocale()]);
   t = I18n.make(lang);
   // getDisplayMedia() in the renderer is answered with the chosen screen, no picker.
-  session.defaultSession.setDisplayMediaRequestHandler(async (_req, cb) => {
+  session.defaultSession.setDisplayMediaRequestHandler(async (req, cb) => {
     const sources = await desktopCapturer.getSources({ types: ['screen'] });
     const src = sources[displayIndex] || sources[0];
     const displays = screen.getAllDisplays();
     currentDisplay = displays.find((d) => String(d.id) === src.display_id) || displays[displayIndex] || screen.getPrimaryDisplay();
-    cb({ video: src });
+    cb(req.audioRequested && process.platform !== 'linux' ? { video: src, audio: 'loopback' } : { video: src });
   });
   createWindow();
   createTray();
@@ -340,11 +343,51 @@ ipcMain.on('input', (_e, m) => {
       case 'key': n.keyToggle(String(m.key), m.down ? 'down' : 'up', Array.isArray(m.mods) ? m.mods : []); break;
       case 'tap': n.keyTap(String(m.key)); break;
       case 'text': if (typeof m.text === 'string' && m.text.length <= 64) typeText(n, m.text); break;
+      case 'clip': if (typeof m.text === 'string' && m.text.length <= 1e6) { clipboard.writeText(m.text); lastClip = m.text; } break;
     }
   } catch (err) {
     console.error('input failed', m && m.t, err.message);
   }
 });
+
+// ---------- clipboard
+// Host: while a viewer is connected, text copied here is sent over. Viewer: reads files/text for Ctrl+V.
+let lastClip = null, clipTimer = null;
+ipcMain.on('host:clip-watch', (_e, on) => {
+  clearInterval(clipTimer); clipTimer = null;
+  if (!on) return;
+  lastClip = clipboard.readText();
+  clipTimer = setInterval(() => {
+    const text = clipboard.readText();
+    if (text === lastClip || !peer) return;
+    lastClip = text;
+    if (text && text.length <= 1e6 && win) win.webContents.send('host:clip', text);
+  }, 500);
+});
+ipcMain.on('clip:write', (_e, text) => { if (typeof text === 'string' && text.length <= 1e6) { clipboard.writeText(text); lastClip = text; } });
+ipcMain.handle('clip:read', async () => ({ files: await clipFiles(), text: clipboard.readText() }));
+
+async function clipFiles() {
+  const fromUris = (s) => s.split(/\r?\n/).filter((l) => l.startsWith('file://')).map((l) => require('url').fileURLToPath(l.trim()));
+  try {
+    if (process.platform === 'linux') {
+      const gnome = clipboard.readBuffer('x-special/gnome-copied-files').toString();
+      return fromUris(gnome || clipboard.readBuffer('text/uri-list').toString());
+    }
+    if (process.platform === 'darwin') {
+      // shortcut: Electron exposes only the first copied file on macOS; multi-file would need a native helper.
+      const u = clipboard.read('public.file-url');
+      return u ? fromUris(u) : [];
+    }
+    if (process.platform === 'win32') {
+      if (!clipboard.readBuffer('FileNameW').length) return [];
+      // FileNameW holds only the first file, so ask PowerShell for the whole list.
+      const out = await new Promise((res) => require('child_process').execFile('powershell.exe', ['-NoProfile', '-Command', '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Format FileDropList | % FullName'], { windowsHide: true }, (err, so) => res(err ? '' : so)));
+      return out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    }
+  } catch { /* unreadable clipboard: treat as no files */ }
+  return [];
+}
 
 // ---------- file system (used for the local pane, and by the host for the remote pane)
 const writes = new Map();

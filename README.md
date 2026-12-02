@@ -9,8 +9,10 @@ Vzdálená plocha a přenos souborů mezi počítači. Windows, macOS a Linux.
 - **Vzhled** sleduje světlý/tmavý režim systému.
 - **Zapamatovaná zařízení (1.1):** po prvním povolení se počítač spáruje a příště se připojí sám, bez kódu a bez potvrzování. Spárování jde kdykoli zrušit (**Zapomenout**).
 - **Víc relací najednou (1.1):** připojení zůstávají otevřená, mezi nimi přepínáš záložkami v liště nebo malým **widgetem** v rohu obrazovky. Neaktivní relace neposílají obraz, takže nezatěžují síť.
-- **Rozlišení (1.1):** v liště zvolíš Auto (max. 2560 px), Původní, 1080p nebo 720p. Obraz se vždy vejde celý do okna.
+- **Rozlišení a snímky (1.1):** v liště zvolíš Auto (max. 2560 px), Původní, 1080p nebo 720p. Obraz se vždy vejde celý do okna. Snímkovou frekvenci volíš 30 až 300 fps; skutečné maximum dává obnovovací frekvence monitoru sdíleného počítače.
 - **Nižší odezva (1.1):** 60 snímků/s, hardwarový H.264 kodek (jinak VP8), pohyb myši jde zvlášť bez zdržování, minimální vyrovnávací paměť.
+- **Schránka (1.2):** text zkopírovaný na jednom počítači vložíš Ctrl+V na druhém, oběma směry. Soubory zkopírované u sebe (Ctrl+C v Průzkumníku/Finderu) vložíš Ctrl+V do vzdálené obrazovky a nakopírují se do vzdálené složky. Ve správci **Soubory** funguje Ctrl+C / Ctrl+X v jednom panelu a Ctrl+V v druhém.
+- **Zvuk (1.2):** zvuk sdíleného počítače hraje u tebe (sdílený Windows nebo macOS 13+; z Linuxu zvuk nejde). Hraje jen aktuálně zobrazená relace.
 - **Na pozadí (1.1):** sdílení se po spuštění zapne samo, aplikace se při zavření schová do lišty, volitelně se spouští s počítačem.
 
 ## Jak to použít
@@ -27,8 +29,8 @@ Funguje v místní síti (port **47800**, Windows se při prvním zapnutí sdíl
 
 | Systém | Soubor |
 |---|---|
-| Windows | [`Swapper-Setup-1.1.0.exe`](download/Swapper-Setup-1.1.0.exe) (instaluje se jen pro tebe, nepotřebuje admina) |
-| Linux | `Swapper-1.1.0.AppImage` (`chmod +x` a spustit; ovládání vyžaduje X11 session, ne Wayland) |
+| Windows | [`Swapper-Setup-1.2.0.exe`](download/Swapper-Setup-1.2.0.exe) (instaluje se jen pro tebe, nepotřebuje admina) |
+| Linux | `Swapper-1.2.0.AppImage` (`chmod +x` a spustit; ovládání vyžaduje X11 session, ne Wayland) |
 | macOS | sestav ze zdrojáků na Macu: `npm install && npm run dist:mac` |
 
 Windows SmartScreen může ukázat varování, protože aplikace není podepsaná certifikátem: **Další informace → Přesto spustit**.
@@ -52,5 +54,7 @@ Struktura: `main.js` (okno, server pro připojení, vkládání myši/kláves, s
 
 - Kombinace, které si bere systém (Ctrl+Alt+Del, Alt+Tab, klávesa Windows v některých případech), se na druhý počítač nepošlou.
 - Na Linuxu se české znaky píšou přes `xdotool`, pokud je nainstalovaný (`sudo apt install xdotool`), jinak nemusí projít znaky jako ě, š.
-- Sdílený počítač přijímá jedno připojení najednou. Zvuk se nepřenáší.
+- Sdílený počítač přijímá jedno připojení najednou.
+- Soubory zkopírované na vzdáleném počítači nejde vložit Ctrl+V do svého Průzkumníku; na to slouží správce **Soubory**. Na Macu se přes Ctrl+V přenese jen první ze zkopírovaných souborů.
+- Zvuk ze sdíleného Linuxu se nepřenáší.
 - Párování z 1.1 vyžaduje verzi 1.1 na obou počítačích.

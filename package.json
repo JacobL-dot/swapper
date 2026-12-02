@@ -1,12 +1,12 @@
 {
   "name": "swapper",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Vzdálená plocha a přenos souborů mezi počítači",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
-    "dist:win": "electron-builder --win zip --x64 && makensis -DVERSION=1.1.0 build/installer.nsi",
+    "dist:win": "electron-builder --win zip --x64 && makensis -DVERSION=1.2.0 build/installer.nsi",
     "dist:mac": "electron-builder --mac",
     "dist:linux": "electron-builder --linux"
   },
@@ -50,7 +50,8 @@
       "icon": "build/icon.png",
       "category": "public.app-category.utilities",
       "extendInfo": {
-        "NSScreenCaptureUsageDescription": "Swapper sdílí obrazovku s počítačem, který se k tobě připojí."
+        "NSScreenCaptureUsageDescription": "Swapper sdílí obrazovku s počítačem, který se k tobě připojí.",
+        "NSAudioCaptureUsageDescription": "Swapper posílá zvuk tohoto počítače tomu, kdo se k tobě připojí."
       }
     },
     "linux": {

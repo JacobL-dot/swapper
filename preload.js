@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld('swapper', {
     onPeer: (cb) => on('host:peer', cb),
     onSignal: (cb) => on('host:signal-in', cb),
     onInfo: (cb) => on('host:info', cb),
+    onClip: (cb) => on('host:clip', cb),
+    clipWatch: (on) => ipcRenderer.send('host:clip-watch', on),
   },
   sessions: {
     update: (list) => ipcRenderer.send('sessions:update', list),
@@ -37,6 +39,7 @@ contextBridge.exposeInMainWorld('swapper', {
     resize: (h) => ipcRenderer.send('widget:resize', h),
     onSessions: (cb) => on('sessions', cb),
   },
+  clip: { read: () => ipcRenderer.invoke('clip:read'), write: (text) => ipcRenderer.send('clip:write', text) },
   input: (m) => ipcRenderer.send('input', m),
   fs: Object.fromEntries(FS_METHODS.map((m) => [m, (...a) => ipcRenderer.invoke('fs', m, ...a)])),
   fsMethods: FS_METHODS,
