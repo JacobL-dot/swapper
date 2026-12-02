@@ -1,0 +1,188 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data:; media-src 'self' blob: mediastream:">
+  <title>Swapper</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-view="home">
+  <svg width="0" height="0" style="position:absolute">
+    <defs>
+      <symbol id="i-logo" viewBox="0 0 32 32">
+        <rect x="1" y="1" width="30" height="30" rx="8" fill="var(--accent)"/>
+        <path d="M9.5 12.5h11l-3.2-3.2M22.5 19.5h-11l3.2 3.2" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="currentColor"/></symbol>
+      <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm7 0v5h5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+      <symbol id="i-drive" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="17" cy="12" r="1.2" fill="currentColor"/></symbol>
+      <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V6m-6 6 6-6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3m-7 0 1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-files" viewBox="0 0 24 24"><path d="M4 7a2 2 0 0 1 2-2h3l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+      <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+      <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M9 20h6M12 16v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    </defs>
+  </svg>
+
+  <!-- ================= HOME ================= -->
+  <main id="home">
+    <header class="topbar">
+      <div class="brand"><svg><use href="#i-logo"/></svg><span>Swapper</span></div>
+      <div class="device"><span class="status-dot"></span><span id="my-name">…</span></div>
+    </header>
+
+    <div class="wrap">
+      <section class="intro">
+        <h1 data-i18n="heroTitle"></h1>
+        <p data-i18n="heroText"></p>
+      </section>
+
+      <section class="cards">
+        <article class="card" id="host-card" data-state="off">
+          <div class="card-head">
+            <div>
+              <div class="label" data-i18n="thisComputer"></div>
+              <h2 data-i18n="shareTitle"></h2>
+            </div>
+            <label class="switch" data-i18n-title="shareToggle">
+              <input type="checkbox" id="host-toggle"><span></span>
+            </label>
+          </div>
+
+          <p class="host-off muted" data-i18n="hostOff"></p>
+
+          <div class="host-on">
+            <dl class="kv">
+              <div>
+                <dt data-i18n="address"></dt>
+                <dd class="mono" id="host-addr">—</dd>
+                <button class="icon-btn" data-copy="host-addr" data-i18n-title="copy"><svg><use href="#i-copy"/></svg></button>
+              </div>
+              <div>
+                <dt data-i18n="code"></dt>
+                <dd class="mono code" id="host-code">——— ———</dd>
+                <button class="icon-btn" id="host-regen" data-i18n-title="newCode"><svg><use href="#i-refresh"/></svg></button>
+              </div>
+            </dl>
+            <div class="other-addr muted" id="host-other"></div>
+            <div class="status">
+              <span class="status-dot"></span><span id="host-status" data-i18n="waiting"></span>
+              <button class="btn small" id="host-kick" data-i18n="disconnect"></button>
+            </div>
+          </div>
+        </article>
+
+        <article class="card" id="connect-card">
+          <div class="card-head">
+            <div>
+              <div class="label" data-i18n="otherComputer"></div>
+              <h2 data-i18n="connectTitle"></h2>
+            </div>
+          </div>
+          <form id="connect-form" autocomplete="off">
+            <label class="field">
+              <span data-i18n="address"></span>
+              <input id="c-addr" class="mono" placeholder="192.168.1.20" spellcheck="false" required>
+            </label>
+            <label class="field">
+              <span data-i18n="code"></span>
+              <input id="c-code" class="mono" placeholder="000 000" inputmode="numeric" maxlength="7" required>
+            </label>
+            <button class="btn primary" id="c-go" type="submit"><span data-i18n="connect"></span></button>
+            <p class="form-msg" id="c-msg"></p>
+          </form>
+          <div class="recent" id="recent"></div>
+        </article>
+      </section>
+
+      <footer class="foot muted" data-i18n="footer"></footer>
+    </div>
+  </main>
+
+  <!-- ================= SESSION ================= -->
+  <section id="session">
+    <div id="stage">
+      <video id="remote" autoplay playsinline muted tabindex="0"></video>
+      <div id="stage-wait"><div class="spinner"></div><span data-i18n="waitingVideo"></span></div>
+      <div id="drop-hint" data-i18n="dropHint"></div>
+    </div>
+
+    <div id="dock">
+      <div class="dock-id">
+        <svg class="logo-s"><use href="#i-logo"/></svg>
+        <div>
+          <div id="r-name">—</div>
+          <div class="dock-stats mono" id="r-stats">—</div>
+        </div>
+      </div>
+      <span class="sep"></span>
+      <select id="r-display" data-i18n-title="screen"></select>
+      <button class="dock-btn" id="b-files"><svg><use href="#i-files"/></svg><span data-i18n="files"></span></button>
+      <button class="dock-btn" id="b-full" data-i18n-title="fullscreen"><svg><use href="#i-full"/></svg></button>
+      <button class="dock-btn danger" id="b-leave"><span data-i18n="disconnect"></span></button>
+    </div>
+
+    <div id="files" aria-hidden="true">
+      <div class="files-panel">
+        <div class="files-head">
+          <h3 data-i18n="files"></h3>
+          <div class="files-actions">
+            <div class="seg">
+              <button data-xfer="copy" data-dir="lr" data-i18n="copyRight"></button>
+              <button data-xfer="copy" data-dir="rl" data-i18n="copyLeft"></button>
+            </div>
+            <div class="seg">
+              <button data-xfer="move" data-dir="lr" data-i18n="moveRight"></button>
+              <button data-xfer="move" data-dir="rl" data-i18n="moveLeft"></button>
+            </div>
+          </div>
+          <button class="icon-btn" id="files-close" data-i18n-title="close"><svg><use href="#i-x"/></svg></button>
+        </div>
+        <div class="panes">
+          <div class="pane" id="pane-l"></div>
+          <div class="pane" id="pane-r"></div>
+        </div>
+        <div class="transfers" id="transfers"></div>
+      </div>
+    </div>
+  </section>
+
+  <div id="modal" hidden>
+    <form class="modal-box" id="modal-form">
+      <h3 id="modal-title"></h3>
+      <input id="modal-input" spellcheck="false">
+      <div class="modal-btns">
+        <button type="button" class="btn small" id="modal-cancel" data-i18n="cancel"></button>
+        <button type="submit" class="btn primary small" data-i18n="ok"></button>
+      </div>
+    </form>
+  </div>
+
+  <div id="toasts"></div>
+
+  <template id="pane-tpl">
+    <div class="pane-head">
+      <div class="pane-title"></div>
+      <div class="pane-tools">
+        <button class="icon-btn" data-a="up" data-i18n-title="up"><svg><use href="#i-up"/></svg></button>
+        <button class="icon-btn" data-a="home" data-i18n-title="home"><svg><use href="#i-home"/></svg></button>
+        <button class="icon-btn" data-a="refresh" data-i18n-title="refresh"><svg><use href="#i-refresh"/></svg></button>
+        <button class="icon-btn" data-a="mkdir" data-i18n-title="newFolder"><svg><use href="#i-plus"/></svg></button>
+        <button class="icon-btn" data-a="trash" data-i18n-title="trash"><svg><use href="#i-trash"/></svg></button>
+      </div>
+    </div>
+    <input class="pane-path mono" spellcheck="false">
+    <div class="rows" tabindex="0"></div>
+  </template>
+
+  <script src="../lib/shared.js"></script>
+  <script src="../lib/i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
