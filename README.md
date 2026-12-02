@@ -11,6 +11,7 @@ Vzdálená plocha a přenos souborů mezi počítači. Windows, macOS a Linux.
 - **Víc relací najednou (1.1):** připojení zůstávají otevřená, mezi nimi přepínáš záložkami v liště nebo malým **widgetem** v rohu obrazovky. Neaktivní relace neposílají obraz, takže nezatěžují síť.
 - **Rozlišení a snímky (1.1):** v liště zvolíš Auto (max. 2560 px), Původní, 1080p nebo 720p. Obraz se vždy vejde celý do okna. Snímkovou frekvenci volíš 30 až 300 fps; skutečné maximum dává obnovovací frekvence monitoru sdíleného počítače.
 - **Nižší odezva (1.1):** 60 snímků/s, hardwarový H.264 kodek (jinak VP8), pohyb myši jde zvlášť bez zdržování, minimální vyrovnávací paměť.
+- **Widget (1.3):** malý panel v pravém horním rohu obrazovky, nad všemi okny (i nad celou obrazovkou). Ukazuje otevřená spojení i uložené počítače: jedno kliknutí přepne, nebo se rovnou připojí. Jde přetáhnout jinam, šipka ho vrátí do rohu, špendlík ho drží nahoře. Zapíná se v liště nebo v ikoně v oznamovací oblasti.
 - **Schránka (1.2):** text zkopírovaný na jednom počítači vložíš Ctrl+V na druhém, oběma směry. Soubory zkopírované u sebe (Ctrl+C v Průzkumníku/Finderu) vložíš Ctrl+V do vzdálené obrazovky a nakopírují se do vzdálené složky. Ve správci **Soubory** funguje Ctrl+C / Ctrl+X v jednom panelu a Ctrl+V v druhém.
 - **Zvuk (1.2):** zvuk sdíleného počítače hraje u tebe (sdílený Windows nebo macOS 13+; z Linuxu zvuk nejde). Hraje jen aktuálně zobrazená relace.
 - **Na pozadí (1.1):** sdílení se po spuštění zapne samo, aplikace se při zavření schová do lišty, volitelně se spouští s počítačem.
@@ -29,8 +30,8 @@ Funguje v místní síti (port **47800**, Windows se při prvním zapnutí sdíl
 
 | Systém | Soubor |
 |---|---|
-| Windows | [`Swapper-Setup-1.2.0.exe`](download/Swapper-Setup-1.2.0.exe) (instaluje se jen pro tebe, nepotřebuje admina) |
-| Linux | `Swapper-1.2.0.AppImage` (`chmod +x` a spustit; ovládání vyžaduje X11 session, ne Wayland) |
+| Windows | [`Swapper-Setup-1.3.0.exe`](download/Swapper-Setup-1.3.0.exe) (instaluje se jen pro tebe, nepotřebuje admina) |
+| Linux | `Swapper-1.3.0.AppImage` (`chmod +x` a spustit; ovládání vyžaduje X11 session, ne Wayland) |
 | macOS | sestav ze zdrojáků na Macu: `npm install && npm run dist:mac` |
 
 Windows SmartScreen může ukázat varování, protože aplikace není podepsaná certifikátem: **Další informace → Přesto spustit**.

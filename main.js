@@ -32,7 +32,7 @@ app.on('second-instance', () => showMain());
 
 // ---------- settings (userData/settings.json)
 // trusted: viewers paired with this computer. Only a SHA-256 of their token is stored.
-let settings = { sharing: false, autostart: false, widget: true, trusted: [] };
+let settings = { sharing: false, autostart: false, widget: true, widgetPinned: true, widgetPos: null, trusted: [] };
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 function loadSettings() {
   try { settings = { ...settings, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch { /* first run */ }
@@ -74,24 +74,40 @@ function createTray() {
   tray = new Tray(nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 }));
   tray.setToolTip('Swapper');
   tray.on('click', showMain);
+  createTrayMenu();
+}
+function createTrayMenu() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: t('open'), click: showMain },
+    { label: t('widget'), type: 'checkbox', checked: settings.widget, click: (i) => setWidget(i.checked) },
     { label: t('quit'), click: () => { quitting = true; app.quit(); } },
   ]));
 }
 
-// Floating, always-on-top switcher between open sessions.
+// Floating switcher: open sessions and saved computers. Pinned = above every window, fullscreen ones included.
+const WIDGET_W = 220;
+function widgetCorner() { const wa = screen.getPrimaryDisplay().workArea; return { x: wa.x + wa.width - WIDGET_W - 12, y: wa.y + 12 }; }
+function widgetPos() {
+  const p = settings.widgetPos;
+  // a saved spot on a monitor that is gone falls back to the top-right corner
+  return p && screen.getAllDisplays().some((d) => p.x >= d.workArea.x && p.x < d.workArea.x + d.workArea.width && p.y >= d.workArea.y && p.y < d.workArea.y + d.workArea.height) ? p : widgetCorner();
+}
+function pinWidget() {
+  if (!widget) return;
+  widget.setAlwaysOnTop(settings.widgetPinned, 'screen-saver');
+  widget.setVisibleOnAllWorkspaces(settings.widgetPinned, { visibleOnFullScreen: true });
+}
 function openWidget() {
   if (widget) return widget.showInactive();
-  const wa = screen.getPrimaryDisplay().workArea;
+  const pos = widgetPos();
   widget = new BrowserWindow({
-    width: 232, height: 120, x: wa.x + wa.width - 248, y: wa.y + 16,
+    width: WIDGET_W, height: 120, x: pos.x, y: pos.y,
     frame: false, resizable: false, alwaysOnTop: true, skipTaskbar: true, show: false,
     transparent: true, hasShadow: false, focusable: true, fullscreenable: false, minimizable: false, maximizable: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
-  widget.setAlwaysOnTop(true, 'floating');
-  widget.setVisibleOnAllWorkspaces(true);
+  pinWidget();
+  widget.on('moved', () => { const [x, y] = widget.getPosition(); settings.widgetPos = { x, y }; saveSettings(); });
   widget.loadFile(path.join(__dirname, 'renderer', 'widget.html'));
   widget.once('ready-to-show', () => widget && widget.showInactive());
   widget.on('closed', () => { widget = null; });
@@ -105,19 +121,23 @@ ipcMain.on('sessions:update', (_e, list) => {
   if (!list.length) closeWidget();
   if (widget) widget.webContents.send('sessions', list);
 });
-ipcMain.handle('widget:get', () => lastSessions);
-ipcMain.on('widget:resize', (_e, h) => { if (widget) widget.setSize(232, Math.max(60, Math.min(600, Math.round(h)))); });
+ipcMain.handle('widget:get', () => ({ list: lastSessions, pinned: settings.widgetPinned, labels: { pin: t('pinWidget'), corner: t('widgetCorner'), home: 'Swapper' } }));
+ipcMain.on('widget:resize', (_e, h) => { if (widget) widget.setSize(WIDGET_W, Math.max(40, Math.min(600, Math.round(h)))); });
+ipcMain.handle('widget:pin', () => { settings.widgetPinned = !settings.widgetPinned; saveSettings(); pinWidget(); return settings.widgetPinned; });
+ipcMain.on('widget:corner', () => { settings.widgetPos = null; saveSettings(); if (widget) { const c = widgetCorner(); widget.setPosition(c.x, c.y); } });
 ipcMain.on('widget:pick', (_e, id) => {
   showMain();
   send('session:activate', id);
 });
 ipcMain.on('widget:home', () => { showMain(); send('session:activate', null); });
-ipcMain.handle('widget:set', (_e, on) => {
+function setWidget(on) {
   settings.widget = !!on;
   saveSettings();
   if (on && lastSessions.length) openWidget(); else if (!on) closeWidget();
+  if (tray) createTrayMenu();
   return settings.widget;
-});
+}
+ipcMain.handle('widget:set', (_e, on) => setWidget(on));
 
 // System-audio capture on macOS 13+ is behind these Chromium features.
 if (process.platform === 'darwin') app.commandLine.appendSwitch('enable-features', 'MacLoopbackAudioForScreenShare,MacCatapSystemAudioLoopbackCapture');

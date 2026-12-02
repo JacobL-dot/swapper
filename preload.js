@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('swapper', {
     pick: (id) => ipcRenderer.send('widget:pick', id),
     home: () => ipcRenderer.send('widget:home'),
     resize: (h) => ipcRenderer.send('widget:resize', h),
+    pin: () => ipcRenderer.invoke('widget:pin'),
+    corner: () => ipcRenderer.send('widget:corner'),
     onSessions: (cb) => on('sessions', cb),
   },
   clip: { read: () => ipcRenderer.invoke('clip:read'), write: (text) => ipcRenderer.send('clip:write', text) },

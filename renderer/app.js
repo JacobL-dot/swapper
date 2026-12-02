@@ -231,9 +231,9 @@ const deviceId = store.get('deviceId', null) || (() => { const id = crypto.rando
 // saved computers: { addr, name, platform, token }
 const devices = {
   all: () => store.get('devices', []),
-  save(d) { store.set('devices', [{ ...this.find(d.addr), ...d }, ...this.all().filter((x) => x.addr !== d.addr)]); renderDevices(); },
+  save(d) { store.set('devices', [{ ...this.find(d.addr), ...d }, ...this.all().filter((x) => x.addr !== d.addr)]); changed(); },
   find: (addr) => store.get('devices', []).find((x) => x.addr === addr),
-  remove(addr) { store.set('devices', this.all().filter((x) => x.addr !== addr)); renderDevices(); },
+  remove(addr) { store.set('devices', this.all().filter((x) => x.addr !== addr)); changed(); },
 };
 
 class Session {
@@ -446,7 +446,10 @@ function activate(id) {
   }
   changed();
 }
-api.sessions.onActivate((id) => activate(id));
+api.sessions.onActivate((id) => {
+  if (typeof id === 'string' && id.startsWith('dev:')) { const d = devices.find(id.slice(4)); return d && connectSaved(d); }
+  activate(id);
+});
 
 function renderDisplays() {
   const s = sessions.get(activeId);
@@ -474,9 +477,12 @@ function changed() {
     tabs.append(b);
   }
   renderDevices();
-  api.sessions.update([...sessions.values()].map((s) => ({
-    id: s.id, name: s.name, platform: PLATFORM[s.platform] || '', state: s.state, active: s.id === activeId, rtt: s.rtt,
-  })));
+  // widget: open sessions first, then saved computers as one-click shortcuts
+  const open = [...sessions.values()];
+  api.sessions.update([
+    ...open.map((s) => ({ id: s.id, name: s.name, sub: s.state === 'live' ? PLATFORM[s.platform] || '' : t(s.state === 'reconnecting' ? 'reconnecting' : 'connecting'), state: s.state, active: s.id === activeId, rtt: s.rtt })),
+    ...devices.all().filter((d) => !open.some((s) => s.addr === d.addr)).map((d) => ({ id: 'dev:' + d.addr, name: d.name || d.addr, sub: d.token ? t('connect') : t('needsCode'), state: 'saved' })),
+  ]);
 }
 
 setInterval(async () => {
@@ -916,6 +922,6 @@ document.addEventListener('click', (e) => {
   renderHost(await api.host.state());
   const auto = store.get('autoconnect', true);
   $('#autoconnect').checked = auto;
-  renderDevices();
+  changed();
   if (auto) for (const d of devices.all()) if (d.token) connectSaved(d, false);
 })();
