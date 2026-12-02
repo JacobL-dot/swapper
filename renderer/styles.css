@@ -249,3 +249,7 @@ body[data-view="session"] #home { display: none; }
 @keyframes tin { from { transform: translateY(6px); opacity: 0; } }
 
 @media (max-width: 900px) { .cards { grid-template-columns: 1fr; } }
+
+.top-right { display: flex; align-items: center; gap: 12px; }
+#b-update { color: var(--muted); font-variant-numeric: tabular-nums; }
+#b-update.available { background: var(--accent); border-color: var(--accent); color: #fff; }

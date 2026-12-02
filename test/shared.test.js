@@ -70,3 +70,10 @@ test('tuneSdp adds start bitrate to video codecs only', () => {
   assert.ok(out.some((l) => l.startsWith('a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;x-google-start-bitrate=8000')));
   assert.strictEqual(L.tuneSdp(L.tuneSdp(sdp)), L.tuneSdp(sdp));
 });
+
+test('newerVersion', () => {
+  assert.ok(L.newerVersion('1.10.0', '1.9.9'));
+  assert.ok(L.newerVersion('2.0.0', '1.99.99'));
+  assert.ok(!L.newerVersion('1.3.0', '1.3.0'));
+  assert.ok(!L.newerVersion('1.2.9', '1.3.0'));
+});

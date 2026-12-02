@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('swapper', {
     onSessions: (cb) => on('sessions', cb),
   },
   clip: { read: () => ipcRenderer.invoke('clip:read'), write: (text) => ipcRenderer.send('clip:write', text) },
+  update: { check: () => ipcRenderer.invoke('update:check'), install: () => ipcRenderer.invoke('update:install'), onState: (cb) => on('update:state', cb), onProgress: (cb) => on('update:progress', cb) },
   input: (m) => ipcRenderer.send('input', m),
   fs: Object.fromEntries(FS_METHODS.map((m) => [m, (...a) => ipcRenderer.invoke('fs', m, ...a)])),
   fsMethods: FS_METHODS,

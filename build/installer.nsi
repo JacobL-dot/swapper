@@ -5,7 +5,7 @@ Unicode true
 
 !define APP "Swapper"
 !ifndef VERSION
-  !define VERSION "1.3.0"
+  !define VERSION "1.4.0"
 !endif
 !ifndef SRC
   !define SRC "..\dist\win-unpacked"
@@ -59,6 +59,9 @@ Section "Install"
   WriteRegStr HKCU "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
+  ; silent install = in-app update: start the new version again
+  IfSilent 0 +2
+    Exec '"$INSTDIR\${APP}.exe"'
 SectionEnd
 
 Section "Uninstall"

@@ -905,6 +905,30 @@ sessionView.addEventListener('drop', async (e) => {
   dropOsFiles(files, panes.r);
 });
 
+// ================= updates
+// Button shows the version; click checks, and when a newer one exists it installs it.
+let updateState = null, updating = false;
+function renderUpdate(st) {
+  updateState = st;
+  const b = $('#b-update');
+  b.classList.toggle('available', !!st.update);
+  b.textContent = st.update ? t('updateTo', { v: st.update.version }) : `v${st.current}`;
+  b.title = st.update ? '' : t('checkUpdates');
+}
+api.update.onState(renderUpdate);
+api.update.onProgress((p) => { $('#b-update').textContent = `${t('updating')} ${Math.round(p * 100)} %`; });
+$('#b-update').onclick = async () => {
+  if (updating) return;
+  updating = true;
+  try {
+    if (!updateState || !updateState.update) {
+      const st = await api.update.check();
+      if (!st.update) toast(t('upToDate'), 'ok');
+    } else await api.update.install();
+  } catch (err) { toast(`${t('updateFailed')}: ${err.message.replace(/^.*Error: /, '')}`, 'err'); if (updateState) renderUpdate(updateState); }
+  updating = false;
+};
+
 // ================= misc + start-up
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-copy]');
@@ -913,6 +937,7 @@ document.addEventListener('click', (e) => {
 
 (async () => {
   info = await api.info();
+  renderUpdate({ current: info.version, update: null });
   locale = info.lang;
   t = SwapperI18n.make(info.lang);
   document.documentElement.lang = info.lang;

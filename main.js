@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, desktopCapturer, session, screen, dialog, shell, Notification, Tray, Menu, nativeImage, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, desktopCapturer, session, screen, dialog, shell, Notification, Tray, Menu, nativeImage, clipboard, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -79,6 +79,7 @@ function createTray() {
 function createTrayMenu() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: t('open'), click: showMain },
+    ...(update ? [{ label: t('updateTo', { v: update.version }), click: () => installUpdate().catch((e) => console.error('update', e.message)) }] : []),
     { label: t('widget'), type: 'checkbox', checked: settings.widget, click: (i) => setWidget(i.checked) },
     { label: t('quit'), click: () => { quitting = true; app.quit(); } },
   ]));
@@ -139,6 +140,45 @@ function setWidget(on) {
 }
 ipcMain.handle('widget:set', (_e, on) => setWidget(on));
 
+// ---------- updates from the public GitHub repo (installer lives in download/ on main)
+const REPO = 'JacobL-dot/swapper';
+let update = null; // { version } when a newer one exists
+async function checkUpdate() {
+  const r = await net.fetch(`https://raw.githubusercontent.com/${REPO}/main/package.json?t=${Date.now()}`, { cache: 'no-store' });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const { version } = await r.json();
+  update = /^\d+\.\d+\.\d+$/.test(version) && L.newerVersion(version, app.getVersion()) ? { version } : null;
+  if (tray) createTrayMenu();
+  send('update:state', { current: app.getVersion(), update });
+  return { current: app.getVersion(), update };
+}
+async function installUpdate() {
+  if (!update) return;
+  if (process.platform !== 'win32') return shell.openExternal(`https://github.com/${REPO}`); // Mac/Linux: build or download by hand
+  const file = path.join(os.tmpdir(), `Swapper-Setup-${update.version}.exe`);
+  const r = await net.fetch(`https://github.com/${REPO}/raw/main/download/Swapper-Setup-${update.version}.exe`);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const total = Number(r.headers.get('content-length')) || 0;
+  const out = fs.createWriteStream(file);
+  let got = 0;
+  const reader = r.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    got += value.length;
+    if (!out.write(value)) await new Promise((res) => out.once('drain', res));
+    send('update:progress', total ? got / total : 0);
+  }
+  await new Promise((res, rej) => out.end((e) => (e ? rej(e) : res())));
+  if (got < 1e6) throw new Error('download incomplete');
+  // /S = silent; the installer closes this app, replaces files and starts the new version.
+  require('child_process').spawn(file, ['/S'], { detached: true, stdio: 'ignore' }).unref();
+  quitting = true;
+  setTimeout(() => app.quit(), 300);
+}
+ipcMain.handle('update:check', () => checkUpdate());
+ipcMain.handle('update:install', () => installUpdate());
+
 // System-audio capture on macOS 13+ is behind these Chromium features.
 if (process.platform === 'darwin') app.commandLine.appendSwitch('enable-features', 'MacLoopbackAudioForScreenShare,MacCatapSystemAudioLoopbackCapture');
 
@@ -156,6 +196,9 @@ app.whenReady().then(() => {
   });
   createWindow();
   createTray();
+  const autoCheck = () => checkUpdate().catch(() => { /* offline: try later */ });
+  setTimeout(autoCheck, 8000);
+  setInterval(autoCheck, 6 * 3600 * 1000);
 });
 app.on('before-quit', () => { quitting = true; });
 app.on('window-all-closed', () => { if (!wss) app.quit(); });
