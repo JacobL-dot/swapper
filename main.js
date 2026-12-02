@@ -179,6 +179,10 @@ async function installUpdate() {
 ipcMain.handle('update:check', () => checkUpdate());
 ipcMain.handle('update:install', () => installUpdate());
 
+// Chromium hides local IPs behind random .local names that the other computer must resolve over mDNS.
+// Windows firewalls often block mDNS, so the picture never arrives. Swapper only talks to the address you typed, so real IPs are fine.
+app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
+
 // System-audio capture on macOS 13+ is behind these Chromium features.
 if (process.platform === 'darwin') app.commandLine.appendSwitch('enable-features', 'MacLoopbackAudioForScreenShare,MacCatapSystemAudioLoopbackCapture');
 
@@ -230,12 +234,26 @@ function hostInfo() {
   };
 }
 
+// Windows: the firewall prompt only allows "private" networks by default, and many home networks are "public",
+// which blocks both the connection and the picture. One admin prompt adds an allow rule for every profile.
+function ensureFirewall() {
+  if (process.platform !== 'win32' || !app.isPackaged || settings.firewallOk) return;
+  const cp = require('child_process');
+  cp.execFile('netsh', ['advfirewall', 'firewall', 'show', 'rule', 'name=SwapperAllNetworks'], { windowsHide: true }, (err) => {
+    if (!err) { settings.firewallOk = true; saveSettings(); return; }
+    const args = `advfirewall firewall add rule name=SwapperAllNetworks dir=in action=allow program="${process.execPath}" enable=yes profile=any`;
+    cp.execFile('powershell.exe', ['-NoProfile', '-Command', `Start-Process netsh -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '${args.replace(/'/g, "''")}'`], { windowsHide: true }, (e2) => {
+      if (!e2) { settings.firewallOk = true; saveSettings(); }
+    });
+  });
+}
+
 function startHost() {
   return new Promise((resolve) => {
     if (wss) return resolve(hostInfo());
     newCode();
     const server = new WebSocketServer({ port: PORT, maxPayload: 1 << 20, perMessageDeflate: false });
-    server.once('listening', () => { wss = server; resolve(hostInfo()); });
+    server.once('listening', () => { wss = server; resolve(hostInfo()); ensureFirewall(); });
     server.once('error', (err) => {
       resolve({ error: err.code === 'EADDRINUSE' ? t('portInUse', { port: PORT }) : err.message });
     });

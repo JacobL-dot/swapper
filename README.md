@@ -25,14 +25,14 @@ Vzdálená plocha a přenos souborů mezi počítači. Windows, macOS a Linux.
    Nech zaškrtnuté **Zapamatovat** a příště už nic z toho nebude potřeba.
 4. Nahoře se objeví lišta: záložky relací, monitor, rozlišení, **Soubory**, celá obrazovka, widget, **Odpojit**. Lišta se schová, vyjede po najetí myší k hornímu okraji. Logo vlevo tě vrátí na úvod, kde se připojíš k dalšímu počítači.
 
-Funguje v místní síti (port **47800**, Windows se při prvním zapnutí sdílení zeptá na firewall: povol). Přes internet propoj oba počítače VPN, třeba [Tailscale](https://tailscale.com), a zadávej její adresu (100.x.x.x).
+Funguje v místní síti (port **47800**; na Windows si Swapper při prvním zapnutí sdílení jednou řekne o oprávnění správce, aby povolil firewall pro všechny typy sítí). Přes internet propoj oba počítače VPN, třeba [Tailscale](https://tailscale.com), a zadávej její adresu (100.x.x.x).
 
 ## Instalace
 
 | Systém | Soubor |
 |---|---|
-| Windows | [`Swapper-Setup-1.4.0.exe`](download/Swapper-Setup-1.4.0.exe) (instaluje se jen pro tebe, nepotřebuje admina) |
-| Linux | `Swapper-1.4.0.AppImage` (`chmod +x` a spustit; ovládání vyžaduje X11 session, ne Wayland) |
+| Windows | [`Swapper-Setup-1.4.1.exe`](download/Swapper-Setup-1.4.1.exe) (instaluje se jen pro tebe, nepotřebuje admina) |
+| Linux | `Swapper-1.4.1.AppImage` (`chmod +x` a spustit; ovládání vyžaduje X11 session, ne Wayland) |
 | macOS | sestav ze zdrojáků na Macu: `npm install && npm run dist:mac` |
 
 Windows SmartScreen může ukázat varování, protože aplikace není podepsaná certifikátem: **Další informace → Přesto spustit**.
